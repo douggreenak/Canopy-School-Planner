@@ -874,6 +874,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
         onClose={() => setFinalCalcOpen(false)}
         currentGrade={cls?.gradePercent ?? null}
         className={cls?.name}
+        pastScores={classHomework.map(homeworkPercent).filter((p): p is number => p != null)}
       />
 
       <Snackbar

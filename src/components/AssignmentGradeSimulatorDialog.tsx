@@ -15,6 +15,8 @@ import { predictGradeChange } from '@/lib/gradeEngine';
 import { gradeColor, letterFromPercent, homeworkPercent } from '@/lib/grades';
 import type { SchoolClass, Homework } from '@/types';
 import { useEnterConfirm } from '@/lib/hooks';
+import GradeOutlookChart from '@/components/GradeOutlookChart';
+import { buildOutlook, scoreSpread } from '@/lib/gradeOutlook';
 
 interface Props {
   open: boolean;
@@ -74,6 +76,22 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
     return predictGradeChange(homework, weights, assignment.id, percent, cls.gradePercent ?? null);
   }, [homework, weights, assignment, percent, cls.gradePercent]);
 
+  // Bell curve of likely scores on this assignment, centered on the student's
+  // other graded work in the class.
+  const outlook = useMemo(() => {
+    if (!assignment) return null;
+    const others = homework
+      .filter((h) => h.id !== assignment.id)
+      .map(homeworkPercent)
+      .filter((p): p is number => p != null);
+    const { mean, sd } = scoreSpread(others, cls.gradePercent ?? 85);
+    return buildOutlook(
+      (score) => predictGradeChange(homework, weights, assignment.id, score, cls.gradePercent ?? null).newGrade,
+      mean,
+      sd,
+    );
+  }, [homework, weights, assignment, cls.gradePercent]);
+
   const oldGrade = prediction?.oldGrade;
   const newGrade = prediction?.newGrade;
   const delta = oldGrade !== undefined && newGrade !== undefined ? newGrade - oldGrade : undefined;
@@ -132,6 +150,15 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
               color={delta > 0.05 ? 'success' : delta < -0.05 ? 'error' : 'default'}
               size="small"
             />
+          </Box>
+        )}
+
+        {outlook && (
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+              Class grade outlook
+            </Typography>
+            <GradeOutlookChart outlook={outlook} what="assignment" marker={percent} />
           </Box>
         )}
 

@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Dialog from '@mui/material/Dialog';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogContent from '@mui/material/DialogContent';
@@ -17,12 +17,16 @@ import TableRow from '@mui/material/TableRow';
 import Alert from '@mui/material/Alert';
 import GradingIcon from '@mui/icons-material/Grading';
 import { useEnterConfirm } from '@/lib/hooks';
+import GradeOutlookChart from '@/components/GradeOutlookChart';
+import { buildOutlook, scoreSpread } from '@/lib/gradeOutlook';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   currentGrade: number | null;
   className?: string;
+  /** Percent scores on this class's graded assignments — sets where the bell curve is centered. */
+  pastScores?: number[];
 }
 
 const TARGETS = [
@@ -42,12 +46,19 @@ function neededScore(currentGrade: number, finalWeightPct: number, targetPct: nu
   return (targetPct - courseworkWeight * currentGrade) / (finalWeightPct / 100);
 }
 
-export default function FinalGradeDialog({ open, onClose, currentGrade, className }: Props) {
+export default function FinalGradeDialog({ open, onClose, currentGrade, className, pastScores }: Props) {
   const [finalWeight, setFinalWeight] = useState('20');
 
   const weight = parseFloat(finalWeight);
   const validWeight = !isNaN(weight) && weight > 0 && weight <= 100;
   const hasGrade = currentGrade != null;
+
+  const outlook = useMemo(() => {
+    if (currentGrade == null || !validWeight) return null;
+    const { mean, sd } = scoreSpread(pastScores ?? [], currentGrade);
+    const w = weight / 100;
+    return buildOutlook((score) => (1 - w) * currentGrade + w * score, mean, sd);
+  }, [currentGrade, validWeight, weight, pastScores]);
 
   return (
     <Dialog open={open} onClose={onClose} onKeyDown={useEnterConfirm(open, onClose)} maxWidth="xs" fullWidth>
@@ -96,6 +107,15 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
               helperText="Percent of total grade"
             />
           </Stack>
+
+          {outlook && (
+            <Box>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                Final Grade Outlook
+              </Typography>
+              <GradeOutlookChart outlook={outlook} what="final exam" />
+            </Box>
+          )}
 
           {hasGrade && validWeight && (
             <Box>
