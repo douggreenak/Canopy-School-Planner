@@ -22,7 +22,14 @@ import dynamic from 'next/dynamic';
 const WhatIfDialog = dynamic(() => import('@/components/WhatIfDialog'), { ssr: false });
 const FinalGradeDialog = dynamic(() => import('@/components/FinalGradeDialog'), { ssr: false });
 const AssignmentGradeSimulatorDialog = dynamic(() => import('@/components/AssignmentGradeSimulatorDialog'), { ssr: false });
-import { mostImpactfulAssignment } from '@/lib/gradeEngine';
+import { mostImpactfulAssignment, applyOverrides, overrideKey, projectGrade, pooledPercent, pointsPossible } from '@/lib/gradeEngine';
+import { useGradeSandbox } from '@/lib/useGradeSandbox';
+import Dialog from '@mui/material/Dialog';
+import DialogTitle from '@mui/material/DialogTitle';
+import DialogContent from '@mui/material/DialogContent';
+import DialogActions from '@mui/material/DialogActions';
+import ScienceIcon from '@mui/icons-material/Science';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Card from '@mui/material/Card';
@@ -134,6 +141,26 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
     return (homework || []).filter((h) => h.classId === cls.id);
   }, [homework, cls]);
 
+  // ---- Grade Sandbox: pretend grades layered over the real ones ----
+  const sandbox = useGradeSandbox(classId);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const sandboxOn = sandbox.on;
+  // What the page shows: the real assignments, or — in the sandbox — with pretend scores applied.
+  const shownHomework: Homework[] = useMemo(
+    () => (sandboxOn ? applyOverrides(classHomework, sandbox.overrides) : classHomework),
+    [sandboxOn, classHomework, sandbox.overrides],
+  );
+  const pretendCount = useMemo(
+    () => classHomework.filter((h) => sandbox.overrides[overrideKey(h)] !== undefined).length,
+    [classHomework, sandbox.overrides],
+  );
+  const projection = useMemo(() => {
+    if (!cls || !sandboxOn) return null;
+    return projectGrade(classHomework, shownHomework, cls.categoryWeights ?? {}, cls.gradePercent ?? null);
+  }, [cls, sandboxOn, classHomework, shownHomework]);
+  const pretendGrade = projection?.newGrade;
+  const realById = useMemo(() => new Map(classHomework.map((h) => [h.id, h])), [classHomework]);
+
   // Most-impactful assignment: reconstruct "before" state from sync log score_changed entries.
   const impactfulChange = useMemo(() => {
     if (!cls || !syncLog || classHomework.length === 0) return null;
@@ -152,26 +179,23 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
   }, [classHomework, syncLog, cls]);
 
   // Counts powering the stat strip and the badge counts on the filter chips.
-  const stats = useMemo(() => statusCounts(classHomework), [classHomework]);
+  const stats = useMemo(() => statusCounts(shownHomework), [shownHomework]);
 
-  // Category breakdown with average of assignments that have numeric scores.
+  // Category breakdown. The average is points-weighted (total earned ÷ total
+  // possible), the same way the class grade itself is computed.
   const categoryStats = useMemo(() => {
-    const byCategory = new Map<string, { items: Homework[]; percents: number[] }>();
-    classHomework.forEach((h) => {
+    const byCategory = new Map<string, Homework[]>();
+    shownHomework.forEach((h) => {
       const cat = h.category || 'Other';
-      const bucket = byCategory.get(cat) || { items: [], percents: [] };
-      bucket.items.push(h);
-      const p = homeworkPercent(h);
-      if (p != null) bucket.percents.push(p);
-      byCategory.set(cat, bucket);
+      byCategory.set(cat, [...(byCategory.get(cat) ?? []), h]);
     });
-    return Array.from(byCategory.entries()).map(([name, { items, percents }]) => ({
+    return Array.from(byCategory.entries()).map(([name, items]) => ({
       name,
       count: items.length,
-      graded: percents.length,
-      avg: percents.length > 0 ? percents.reduce((a, b) => a + b, 0) / percents.length : null,
+      graded: items.filter((h) => homeworkPercent(h) != null).length,
+      avg: pooledPercent(items)?.percent ?? null,
     })).sort((a, b) => b.count - a.count);
-  }, [classHomework]);
+  }, [shownHomework]);
 
   // Filter + sort the assignments list. Order of operations:
   //   1) text query (title or category)
@@ -180,7 +204,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
   //   4) sort
   const filteredSorted = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = classHomework.filter((h) =>
+    let list = shownHomework.filter((h) =>
       !q || h.title.toLowerCase().includes(q) || (h.category || '').toLowerCase().includes(q)
     );
     if (filterMode !== 'all') {
@@ -207,7 +231,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
       return sortMode === 'due-asc' ? ad - bd : bd - ad;
     });
     return list;
-  }, [classHomework, query, sortMode, filterMode, categoryFilter]);
+  }, [shownHomework, query, sortMode, filterMode, categoryFilter]);
 
   // When sorted by due-desc we group rows into time buckets ("Upcoming",
   // "This Week", "Last Week"…) for a calendar-like read. For other sort
@@ -280,7 +304,9 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
   }, []);
 
   const loading = loadingClasses || loadingHomework;
-  const color = cls ? gradeColor(cls.gradePercent, theme) : theme.palette.text.disabled;
+  // In the sandbox the big number is the pretend grade (with the real one shown beside it).
+  const displayPercent = sandboxOn && pretendGrade != null ? pretendGrade : cls?.gradePercent;
+  const color = cls ? gradeColor(displayPercent, theme) : theme.palette.text.disabled;
 
   if (loading && !cls) return (
     <Box>
@@ -344,6 +370,31 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
           </Tooltip>
         </Box>
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: { xs: 'flex-start', sm: 'flex-end' } }}>
+          {/* Grade Sandbox — pretend grades on every assignment. Off by default. */}
+          <Tooltip title="Edit what you got on each assignment to see what your grade could have been. Nothing is sent to PowerSchool.">
+            <Button
+              variant={sandboxOn ? 'contained' : 'outlined'}
+              size="small"
+              startIcon={<ScienceIcon />}
+              onClick={() => (sandboxOn ? sandbox.turnOff() : sandbox.requestOn())}
+              aria-pressed={sandboxOn}
+              disabled={sandbox.loading}
+            >
+              Grade Sandbox{sandboxOn ? ': On' : ''}
+            </Button>
+          </Tooltip>
+          {sandboxOn && (
+            <Button
+              variant="outlined"
+              size="small"
+              color="warning"
+              startIcon={<RestartAltIcon />}
+              onClick={() => (pretendCount > 0 ? setResetConfirmOpen(true) : undefined)}
+              disabled={pretendCount === 0}
+            >
+              Reset changes
+            </Button>
+          )}
           {cls?.categoryWeights && Object.keys(cls.categoryWeights).length > 0 && (
             <Button
               variant="outlined"
@@ -390,6 +441,23 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
         </Typography>
       )}
 
+      {sandboxOn && (
+        <Alert
+          severity="info"
+          icon={<ScienceIcon />}
+          sx={{ mb: 2 }}
+          action={
+            <Typography variant="caption" color="text.secondary" sx={{ alignSelf: 'center', pr: 1, whiteSpace: 'nowrap' }}>
+              {sandbox.saveState === 'saving' ? 'Saving…' : sandbox.saveState === 'saved' ? 'Saved' : sandbox.saveState === 'error' ? 'Couldn’t save' : ''}
+            </Typography>
+          }
+        >
+          <strong>Grade Sandbox is on.</strong> Type a different score on any assignment below to see what your grade could have been.
+          These are pretend grades — they never change PowerSchool or your real grades, and they&apos;re saved so you can come back to them.
+          {pretendCount > 0 && ` ${pretendCount} assignment${pretendCount === 1 ? '' : 's'} changed.`}
+        </Alert>
+      )}
+
       {/* ===== Class header card =====
           Big grade on the right, identity + meta chips on the left, and a
           full-width progress bar so the grade reads at a glance. */}
@@ -419,14 +487,22 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
               </Stack>
             </Grid>
             <Grid size={{ xs: 12, sm: 4 }} sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
-              {cls.gradePercent != null ? (
+              {displayPercent != null ? (
                 <>
                   <Typography variant="h2" sx={{ fontSize: '3rem', fontWeight: 500, color, lineHeight: 1 }}>
-                    {cls.gradePercent.toFixed(1)}%
+                    {displayPercent.toFixed(1)}%
                   </Typography>
                   <Typography variant="h5" sx={{ color, fontWeight: 500 }}>
-                    {cls.grade || letterFromPercent(cls.gradePercent)}
+                    {sandboxOn ? letterFromPercent(displayPercent) : (cls.grade || letterFromPercent(displayPercent))}
                   </Typography>
+                  {sandboxOn && (
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                      Pretend grade · real grade {cls.gradePercent != null ? `${cls.gradePercent.toFixed(1)}%` : cls.grade || '—'}
+                      {cls.gradePercent != null && pretendGrade != null && Math.abs(pretendGrade - cls.gradePercent) >= 0.05
+                        ? ` (${pretendGrade - cls.gradePercent > 0 ? '+' : ''}${(pretendGrade - cls.gradePercent).toFixed(1)})`
+                        : ''}
+                    </Typography>
+                  )}
                 </>
               ) : cls.grade ? (
                 <Typography variant="h2" sx={{ fontSize: '3rem', fontWeight: 500, color, lineHeight: 1 }}>
@@ -450,11 +526,11 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
             </Box>
           )}
 
-          {cls.gradePercent != null && (
+          {displayPercent != null && (
             <Box sx={{ mt: 2 }}>
               <LinearProgress
                 variant="determinate"
-                value={Math.min(100, cls.gradePercent)}
+                value={Math.min(100, displayPercent)}
                 sx={{
                   height: 10,
                   borderRadius: 5,
@@ -703,7 +779,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
       {/* ===== Quick-filter chips =====
           One-click lenses on the table. Counts are baked into the labels so
           the user knows whether clicking will turn up anything. */}
-      {classHomework.length > 0 && (
+      {shownHomework.length > 0 && (
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 2 }}>
           <Chip
             label={`All · ${stats.total}`}
@@ -763,9 +839,9 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
       {/* ===== Search + sort row ===== */}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', mb: 2 }}>
         <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 600, letterSpacing: 1, flex: 1 }}>
-          {filteredSorted.length === classHomework.length
-            ? `All Assignments · ${classHomework.length}`
-            : `Showing ${filteredSorted.length} of ${classHomework.length}`}
+          {filteredSorted.length === shownHomework.length
+            ? `All Assignments · ${shownHomework.length}`
+            : `Showing ${filteredSorted.length} of ${shownHomework.length}`}
         </Typography>
         {hasActiveFilter && (
           <Button
@@ -835,7 +911,9 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
       ) : (
         <>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>
-          Tip: click any assignment to see how a different score would change your grade.
+          {sandboxOn
+            ? 'Type a pretend score (%) next to any assignment. Clear the box to go back to the real score.'
+            : 'Tip: click any assignment to see how a different score would change your grade.'}
         </Typography>
         <Card variant="outlined" sx={{ overflow: 'hidden' }}>
           {groupedRows.map((group) => (
@@ -843,7 +921,8 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
               key={group.bucket}
               group={group}
               theme={theme}
-              onSelectAssignment={setSimAssignment}
+              onSelectAssignment={sandboxOn ? undefined : setSimAssignment}
+              sandbox={sandboxOn ? { overrides: sandbox.overrides, realById: realById, onChange: sandbox.setScore } : undefined}
             />
           ))}
         </Card>
@@ -855,7 +934,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
           open={whatIfOpen}
           onClose={() => setWhatIfOpen(false)}
           cls={cls}
-          homework={classHomework}
+          homework={shownHomework}
         />
       )}
 
@@ -872,10 +951,50 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
       <FinalGradeDialog
         open={finalCalcOpen}
         onClose={() => setFinalCalcOpen(false)}
-        currentGrade={cls?.gradePercent ?? null}
-        className={cls?.name}
-        pastScores={classHomework.map(homeworkPercent).filter((p): p is number => p != null)}
+        currentGrade={displayPercent ?? null}
+        className={sandboxOn ? `${cls?.name} (Grade Sandbox)` : cls?.name}
+        homework={shownHomework}
       />
+
+      {/* Turning the sandbox on when pretend grades were saved before. The
+          default (focused) answer is the real grades. */}
+      <Dialog open={sandbox.asking} onClose={sandbox.cancelAsk} maxWidth="xs" fullWidth>
+        <DialogTitle>Load your previous pretend grades?</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary">
+            You saved pretend grades for {cls?.name} last time. Pick up where you left off, or start from your real grades?
+            Starting from real grades replaces the saved pretend grades.
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
+          <Button onClick={sandbox.cancelAsk}>Cancel</Button>
+          <Button onClick={() => sandbox.start(true)}>Load previous</Button>
+          <Button variant="contained" autoFocus onClick={() => sandbox.start(false)}>Use real grades</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={resetConfirmOpen} onClose={() => setResetConfirmOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Reset all pretend grades?</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary">
+            This puts every assignment back to its real score and deletes the saved pretend grades for {cls?.name}.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setResetConfirmOpen(false)}>Cancel</Button>
+          <Button
+            color="warning"
+            variant="contained"
+            onClick={async () => {
+              setResetConfirmOpen(false);
+              await sandbox.reset();
+              setSnackbar({ open: true, message: 'Pretend grades reset to your real grades.', severity: 'success' });
+            }}
+          >
+            Reset
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Snackbar
         open={snackbar.open}
@@ -895,10 +1014,13 @@ function BucketGroup({
   group,
   theme,
   onSelectAssignment,
+  sandbox,
 }: {
   group: { bucket: TimeBucket | 'all'; items: Homework[] };
   theme: Theme;
-  onSelectAssignment: (h: Homework) => void;
+  /** undefined while the Grade Sandbox is on (rows are edited instead of opened). */
+  onSelectAssignment?: (h: Homework) => void;
+  sandbox?: { overrides: Record<string, number>; realById: Map<string, Homework>; onChange: (key: string, percent: number | null) => void };
 }) {
   const showHeader = group.bucket !== 'all';
   return (
@@ -945,17 +1067,17 @@ function BucketGroup({
         return (
           <Box
             key={h.id}
-            role="button"
-            tabIndex={0}
-            onClick={() => onSelectAssignment(h)}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAssignment(h); } }}
+            role={onSelectAssignment ? 'button' : undefined}
+            tabIndex={onSelectAssignment ? 0 : undefined}
+            onClick={onSelectAssignment ? () => onSelectAssignment(h) : undefined}
+            onKeyDown={onSelectAssignment ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAssignment(h); } } : undefined}
             sx={{
               display: 'flex',
               alignItems: 'center',
               gap: 2,
               px: 2,
               py: 1.25,
-              cursor: 'pointer',
+              cursor: onSelectAssignment ? 'pointer' : 'default',
               borderBottom: '1px solid',
               borderColor: 'divider',
               bgcolor: stripeColor ? alpha(stripeColor, 0.04) : 'transparent',
@@ -1017,8 +1139,11 @@ function BucketGroup({
                 </Box>
               )}
             </Box>
+            {sandbox && (
+              <SandboxScoreField h={h} real={sandbox.realById.get(h.id) ?? h} override={sandbox.overrides[overrideKey(h)]} onChange={sandbox.onChange} />
+            )}
             <Box sx={{ flexShrink: 0, textAlign: 'right' }}>
-              {h.score && (
+              {h.score && !sandbox && (
                 <Typography
                   variant="body2"
                   sx={{ fontWeight: 600, color: pct != null ? rowColor : 'text.primary', lineHeight: 1.2 }}
@@ -1051,5 +1176,52 @@ function BucketGroup({
         );
       })}
     </>
+  );
+}
+
+// One row's pretend-score input in the Grade Sandbox. Shows the real score as
+// the placeholder; clearing the box goes back to the real score.
+function SandboxScoreField({
+  h, real, override, onChange,
+}: {
+  h: Homework;
+  real: Homework;
+  override: number | undefined;
+  onChange: (key: string, percent: number | null) => void;
+}) {
+  const realPct = homeworkPercent(real);
+  const possible = pointsPossible(real);
+  const key = overrideKey(h);
+  // While the field is being edited keep exactly what was typed ("85."); otherwise follow the saved value (so a reset elsewhere clears it).
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft ?? (override !== undefined ? String(override) : '');
+  const shownPct = override ?? realPct;
+  return (
+    <Box sx={{ flexShrink: 0, textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+      <TextField
+        size="small"
+        value={text}
+        onBlur={() => setDraft(null)}
+        onChange={(e) => {
+          const v = e.target.value;
+          setDraft(v);
+          if (v.trim() === '') { onChange(key, null); return; }
+          const n = Number(v);
+          if (Number.isFinite(n) && n >= 0 && n <= 200) onChange(key, n);
+        }}
+        placeholder={realPct != null ? realPct.toFixed(0) : '—'}
+        error={text.trim() !== '' && !(Number(text) >= 0 && Number(text) <= 200)}
+        slotProps={{
+          htmlInput: { inputMode: 'decimal', 'aria-label': `Pretend score percent for ${h.title}`, style: { textAlign: 'right', width: 52 } },
+          input: { endAdornment: <InputAdornment position="end">%</InputAdornment> },
+        }}
+        sx={{ '& .MuiOutlinedInput-root': { bgcolor: override !== undefined ? 'action.selected' : undefined } }}
+      />
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25, minHeight: '1.2em' }}>
+        {override !== undefined
+          ? `${possible && shownPct != null ? `≈ ${((shownPct / 100) * possible).toFixed(1).replace(/\.0$/, '')}/${possible} · ` : ''}real: ${h.score || (realPct != null ? `${realPct.toFixed(1)}%` : 'ungraded')}`
+          : h.score || ''}
+      </Typography>
+    </Box>
   );
 }

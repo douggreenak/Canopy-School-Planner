@@ -11,12 +11,12 @@ import Slider from '@mui/material/Slider';
 import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
 import { alpha, useTheme } from '@mui/material/styles';
-import { predictGradeChange } from '@/lib/gradeEngine';
-import { gradeColor, letterFromPercent, homeworkPercent } from '@/lib/grades';
+import { predictGradeChange, categoryIsWeighted } from '@/lib/gradeEngine';
+import { gradeColor, homeworkPercent } from '@/lib/grades';
 import type { SchoolClass, Homework } from '@/types';
 import { useEnterConfirm } from '@/lib/hooks';
 import GradeOutlookChart from '@/components/GradeOutlookChart';
-import { buildOutlook, scoreSpread } from '@/lib/gradeOutlook';
+import { baseLetter, buildOutlook, fitScoreModel, isQuizOrTest, quizTestScores } from '@/lib/gradeOutlook';
 
 interface Props {
   open: boolean;
@@ -48,7 +48,7 @@ function GradeBox({ label, value, color, emphasized }: { label: string; value?: 
           <Typography sx={{ color, fontWeight: 600, fontSize: { xs: '1.6rem', sm: '2rem' }, lineHeight: 1.2 }}>
             {value.toFixed(1)}%
           </Typography>
-          <Typography variant="body2" sx={{ color, fontWeight: 600 }}>{letterFromPercent(value)}</Typography>
+          <Typography variant="body2" sx={{ color, fontWeight: 600 }}>{baseLetter(value)}</Typography>
         </>
       ) : (
         <Typography sx={{ fontSize: '2rem' }} color="text.disabled">—</Typography>
@@ -76,21 +76,21 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
     return predictGradeChange(homework, weights, assignment.id, percent, cls.gradePercent ?? null);
   }, [homework, weights, assignment, percent, cls.gradePercent]);
 
-  // Bell curve of likely scores on this assignment, centered on the student's
-  // other graded work in the class.
+  // Chance of each letter — only when this is itself a quiz/test, and only from
+  // the student's OTHER graded quizzes and tests.
+  const testScores = useMemo(() => quizTestScores(homework, assignment?.id), [homework, assignment?.id]);
+  const isTest = isQuizOrTest(assignment?.category);
   const outlook = useMemo(() => {
     if (!assignment) return null;
-    const others = homework
-      .filter((h) => h.id !== assignment.id)
-      .map(homeworkPercent)
-      .filter((p): p is number => p != null);
-    const { mean, sd } = scoreSpread(others, cls.gradePercent ?? 85);
+    const model = isTest ? fitScoreModel(testScores) : null;
     return buildOutlook(
       (score) => predictGradeChange(homework, weights, assignment.id, score, cls.gradePercent ?? null).newGrade,
-      mean,
-      sd,
+      model,
+      currentPct ?? cls.gradePercent ?? 85,
     );
-  }, [homework, weights, assignment, cls.gradePercent]);
+  }, [homework, weights, assignment, cls.gradePercent, isTest, testScores, currentPct]);
+
+  const countsTowardGrade = !assignment || Object.keys(weights).length === 0 || categoryIsWeighted(assignment.category, weights);
 
   const oldGrade = prediction?.oldGrade;
   const newGrade = prediction?.newGrade;
@@ -158,13 +158,29 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
               Class grade outlook
             </Typography>
-            <GradeOutlookChart outlook={outlook} what="assignment" marker={percent} />
+            <GradeOutlookChart
+              outlook={outlook}
+              what="assignment"
+              marker={percent}
+              sampleCount={testScores.length}
+              noProbabilityReason={isTest ? undefined : 'No probability shown: it is calculated from your graded quizzes and tests, and this assignment is not a quiz or test.'}
+            />
           </Box>
         )}
 
+        {!countsTowardGrade && (
+          <Alert severity="warning" variant="outlined" sx={{ mt: 2, fontSize: '0.8rem' }}>
+            This assignment&apos;s category{assignment?.category ? ` (“${assignment.category}”)` : ''} isn&apos;t in {cls.name}&apos;s grade weights, so it can&apos;t change the weighted grade here. Edit the weights in the class editor if that&apos;s wrong.
+          </Alert>
+        )}
+        {prediction?.modelGap !== undefined && Math.abs(prediction.modelGap) > 1.5 && (
+          <Alert severity="warning" variant="outlined" sx={{ mt: 2, fontSize: '0.8rem' }}>
+            Our own calculation is {Math.abs(prediction.modelGap).toFixed(1)} points {prediction.modelGap > 0 ? 'above' : 'below'} PowerSchool&apos;s grade for this class (the teacher may weight items in ways PowerSchool doesn&apos;t show), so treat the predicted change as approximate.
+          </Alert>
+        )}
         <Alert severity="info" variant="outlined" sx={{ mt: 2, fontSize: '0.8rem' }}>
           {prediction?.method === 'weighted'
-            ? `Estimated using your class's grade categories and weights (${Object.entries(weights).map(([k, v]) => `${k} ${v}%`).join(', ')}). "Grade now" is your PowerSchool grade.`
+            ? `Estimated from your class's grade categories and weights (${Object.entries(weights).map(([k, v]) => `${k} ${v}%`).join(', ')}), counting points earned ÷ points possible within each category. "Grade now" is your PowerSchool grade.`
             : "This class doesn't use category weights, so it's graded on total points — a 100-point test moves your grade more than a 5-point worksheet. This is an estimate of that calculation; 'Grade now' is your PowerSchool grade."
           }
         </Alert>

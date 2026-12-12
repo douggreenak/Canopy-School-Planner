@@ -59,7 +59,7 @@ function examStakesText(gradePercent: number, weightPercent: number): string | n
   const threshold = (GRADE_CUTOFFS[currentIdx].cutoff - gradePercent * (1 - w)) / w;
   if (threshold <= 0 || threshold > 100) return null;
   const dropLetter = dropEntry.letter;
-  return `Worth ${weightPercent}% of your grade — score below ${Math.ceil(threshold)}% and your ${currentLetter} becomes a ${dropLetter}.`;
+  return `Worth ${weightPercent}% of your grade — score below ${threshold.toFixed(1)}% and your ${currentLetter} becomes a ${dropLetter}.`;
 }
 
 // Format "HH:mm" → "9:30 AM" for display. Exam times come straight from the

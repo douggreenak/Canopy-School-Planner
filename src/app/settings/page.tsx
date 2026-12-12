@@ -61,6 +61,7 @@ import { ACCENT_PRESETS, resolvePresetColors } from '@/lib/theme';
 import TimezonePicker from '@/components/TimezonePicker';
 import OtherSchoolsSection from '@/components/OtherSchoolsSection';
 import ApiAccessSection from '@/components/ApiAccessSection';
+import BackupSection from '@/components/BackupSection';
 import type { SchoolClass } from '@/types';
 
 export default function SettingsPage() {
@@ -639,6 +640,7 @@ function SettingsInner() {
           { label: 'Calendar', id: 'settings-calendar' },
           { label: 'Account', id: 'settings-account' },
           { label: 'API & MCP', id: 'settings-api' },
+          { label: 'Backup', id: 'settings-backup' },
         ].map((s) => (
           <Chip
             key={s.id}
@@ -1435,6 +1437,9 @@ function SettingsInner() {
 
         {/* ===== API & MCP ===== */}
         <ApiAccessSection />
+
+        {/* ===== BACKUP & RESTORE ===== */}
+        <BackupSection />
 
         {/* ===== DANGER ZONE ===== */}
         <Accordion

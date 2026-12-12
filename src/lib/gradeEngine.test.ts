@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { unweightedGpaPoints, weightedGpaPoints, overallGrade, simulateWhatIf, simulateScoreChange, predictGradeChange, mostImpactfulAssignment } from '@/lib/gradeEngine';
+import { unweightedGpaPoints, weightedGpaPoints, overallGrade, simulateWhatIf, simulateScoreChange, predictGradeChange, mostImpactfulAssignment, applyOverrides, projectGrade } from '@/lib/gradeEngine';
 import type { Homework } from '@/types';
 
 function hw(category: string, scorePercent: number | undefined): Homework {
@@ -237,5 +237,60 @@ describe('mostImpactfulAssignment', () => {
     const r = mostImpactfulAssignment([a, b], [{ ...a, scorePercent: undefined }, b], { Test: 100 })!;
     expect(r.assignment.sourceId).toBe('t1');
     expect(r.delta).toBeLessThan(0);
+  });
+});
+
+describe('grade model accuracy', () => {
+  const pts = (category: string, earned: number, possible: number, extra: Partial<Homework> = {}): Homework => ({
+    ...hw(category, (earned / possible) * 100), score: `${earned}/${possible}`, ...extra,
+  });
+
+  it('weighted classes pool points inside a category (a 100-pt test outweighs a 10-pt test)', () => {
+    const a = [pts('Tests', 50, 100), pts('Tests', 10, 10), pts('Homework', 90, 100)];
+    // Tests: 60/110 = 54.545%, Homework 90% -> 70/30
+    expect(overallGrade(a, { Tests: 70, Homework: 30 })).toBeCloseTo(0.7 * (60 / 110) * 100 + 0.3 * 90, 6);
+  });
+
+  it('leaves exempt items out of the grade', () => {
+    const a = [pts('Tests', 100, 100), pts('Tests', 0, 100, { flags: 'Exempt' })];
+    expect(overallGrade(a, { Tests: 100 })).toBeCloseTo(100, 6);
+  });
+
+  it('does not treat a bare number as a percent', () => {
+    const a = [{ ...hw('Tests', undefined), score: '18' }];
+    expect(overallGrade(a, { Tests: 100 })).toBeUndefined();
+  });
+
+  it('never counts an assignment in two weight categories', () => {
+    const a = [hw('Quiz', 50), hw('Quiz', 50)];
+    // "Quiz" and "Quizzes" both prefix-match; the exact name must win, once.
+    expect(overallGrade(a, { Quiz: 50, Quizzes: 50 })).toBeCloseTo(50, 6);
+  });
+
+  it('predictGradeChange compares like with like when one item has no points shown', () => {
+    const big = { ...hw('Test', 80), score: '80/100' };
+    const unknownPts = { ...hw('Classwork', 100), score: undefined }; // percent only
+    const r = predictGradeChange([big, unknownPts], {}, unknownPts.id, 100);
+    // Unchanged score -> no change at all (previously the two states used different models).
+    expect(r.newGrade).toBeCloseTo(r.oldGrade!, 6);
+    const lower = predictGradeChange([big, unknownPts], {}, unknownPts.id, 0);
+    expect(lower.newGrade!).toBeLessThan(lower.oldGrade!);
+  });
+
+  it('reports the gap between our calculation and PowerSchool, anchoring on the official grade', () => {
+    const a = [pts('Tests', 80, 100), pts('Tests', 100, 100)];
+    const r = predictGradeChange(a, { Tests: 100 }, a[0].id, 100, 85);
+    expect(r.oldGrade).toBe(85);
+    expect(r.modelGap).toBeCloseTo(90 - 85, 6);
+    expect(r.newGrade).toBeCloseTo(85 + 10, 6);
+  });
+
+  it('applyOverrides swaps pretend scores in by sourceId or id and projectGrade measures the change', () => {
+    const a = { ...hw('Tests', 50), sourceId: 's1' };
+    const b = hw('Tests', 90);
+    const swapped = applyOverrides([a, b], { s1: 100, [b.id]: 70 });
+    expect(swapped.map((h) => h.scorePercent)).toEqual([100, 70]);
+    const r = projectGrade([a, b], swapped, { Tests: 100 }, 70);
+    expect(r.newGrade).toBeCloseTo(70 + (85 - 70), 6);
   });
 });

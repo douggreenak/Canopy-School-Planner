@@ -347,6 +347,19 @@ export async function initializeDatabase() {
   `);
   await createIndexIfMissing('idx_archived_classes_user', 'archived_classes', `user_id, school_year`);
 
+  // grade_sandbox — a student's pretend ("what if I'd scored…") grades for one
+  // class: { "<assignment sourceId or id>": percent }. Never touches the real
+  // homework rows or PowerSchool data; one row per (user, class).
+  await execute(`
+    CREATE TABLE IF NOT EXISTS grade_sandbox (
+      user_id VARCHAR(191) NOT NULL,
+      class_id VARCHAR(191) NOT NULL,
+      overrides JSON NOT NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (user_id, class_id)
+    )
+  `);
+
   // sync_log
   await execute(`
     CREATE TABLE IF NOT EXISTS sync_log (
@@ -776,11 +789,18 @@ export async function deleteUserAndAllData(userId: string): Promise<void> {
       'school_accounts',
       'grade_history',
       'archived_classes',
+      'grade_sandbox',
       'sync_log',
       'powerschool_sync_status',
       'powerschool_sync_lock',
     ]) {
-      await connection.execute(`DELETE FROM \`${table}\` WHERE user_id = ?`, [userId]);
+      try {
+        await connection.execute(`DELETE FROM \`${table}\` WHERE user_id = ?`, [userId]);
+      } catch (e) {
+        // grade_sandbox is created lazily on first use; no table means no rows to delete.
+        if (table === 'grade_sandbox' && (e as { code?: string })?.code === 'ER_NO_SUCH_TABLE') continue;
+        throw e;
+      }
     }
     await connection.execute(`DELETE FROM users WHERE id = ?`, [userId]);
     await connection.commit();
@@ -1021,6 +1041,7 @@ export async function updateClass(c: SchoolClass, userId: string): Promise<void>
 
 export async function deleteClass(id: string, userId: string): Promise<void> {
   await execute(`DELETE FROM classes WHERE id = ? AND user_id = ?`, [id, userId]);
+  await execute(`DELETE FROM grade_sandbox WHERE class_id = ? AND user_id = ?`, [id, userId]).catch(() => {});
 }
 
 // ---- Homework ----
@@ -1570,6 +1591,236 @@ export async function replaceSchoolAccountData(
   }
 
   return { classCount: classes.length, homeworkCount: homework.length };
+}
+
+// ---- Grade sandbox (pretend grades) ----
+
+export type GradeSandboxOverrides = Record<string, number>;
+
+/** Every class's saved pretend grades: { classId: { assignmentKey: percent } }. */
+export async function getGradeSandboxes(userId: string): Promise<Record<string, GradeSandboxOverrides>> {
+  const rows = await query<RowDataPacket>(
+    `SELECT class_id, overrides FROM grade_sandbox WHERE user_id = ?`,
+    [userId],
+  );
+  const out: Record<string, GradeSandboxOverrides> = {};
+  for (const r of rows) {
+    const o = parseJson<GradeSandboxOverrides>(r.overrides);
+    if (o && Object.keys(o).length > 0) out[r.class_id as string] = o;
+  }
+  return out;
+}
+
+/** Saves a class's pretend grades; an empty object clears them. Returns false if the class isn't the user's. */
+export async function setGradeSandbox(userId: string, classId: string, overrides: GradeSandboxOverrides): Promise<boolean> {
+  const own = await query<RowDataPacket>(`SELECT id FROM classes WHERE id = ? AND user_id = ?`, [classId, userId]);
+  if (own.length === 0) return false;
+  if (Object.keys(overrides).length === 0) {
+    await execute(`DELETE FROM grade_sandbox WHERE user_id = ? AND class_id = ?`, [userId, classId]);
+    return true;
+  }
+  await execute(
+    `INSERT INTO grade_sandbox (user_id, class_id, overrides, updated_at) VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE overrides = VALUES(overrides), updated_at = VALUES(updated_at)`,
+    [userId, classId, JSON.stringify(overrides), Date.now()],
+  );
+  return true;
+}
+
+// ---- Full-account export / import (Settings → Backup) ----
+
+export interface AccountDump {
+  settings: Record<string, string>;
+  powerschool: { url: string; username: string } | null;
+  classes: SchoolClass[];
+  homework: Homework[];
+  exams: Exam[];
+  tasks: Task[];
+  disruptions: ScheduleDisruption[];
+  gradeHistory: GradeHistoryEntry[];
+  archivedClasses: ArchivedClass[];
+  syncLog: SyncLogEntry[];
+  gradeSandbox: Record<string, GradeSandboxOverrides>;
+  otherSchools: { id: string; schoolName: string; url: string; username: string }[];
+}
+
+/** Everything a user owns, decrypted — EXCEPT passwords (PowerSchool, other schools, Canopy login), API tokens and sessions. */
+export async function getAccountDump(userId: string): Promise<AccountDump> {
+  const settingRows = await query<RowDataPacket>(`SELECT \`key\`, value FROM settings WHERE user_id = ?`, [userId]);
+  const settings: Record<string, string> = {};
+  for (const r of settingRows) {
+    const k = r.key as string;
+    if (CREDENTIAL_SETTING_KEYS.has(k) || k === 'powerschoolUrl') continue;
+    if (r.value != null) settings[k] = r.value as string;
+  }
+  const ps = await getPowerSchoolCredentials(userId);
+  const [classes, homework, exams, tasks, disruptions, gradeHistory, archivedClasses, gradeSandbox, schools] = await Promise.all([
+    getClasses(userId), getHomework(userId), getExams(userId), getTasks(userId), getDisruptions(userId),
+    getGradeHistory(userId), getArchivedClasses(userId), getGradeSandboxes(userId), getSchoolAccounts(userId),
+  ]);
+  const syncLog = await getSyncLog(userId, { limit: 100_000 });
+  return {
+    settings,
+    powerschool: ps.url || ps.username ? { url: ps.url, username: ps.username } : null,
+    classes, homework, exams, tasks, disruptions, gradeHistory, archivedClasses, syncLog, gradeSandbox,
+    otherSchools: schools.map((a) => ({ id: a.id, schoolName: a.schoolName, url: a.url, username: a.username })),
+  };
+}
+
+export interface ImportSecrets {
+  /** PowerSchool password for the primary login (not in the backup). */
+  powerschoolPassword?: string;
+  /** Passwords for additional schools, keyed by the school's id in the backup. */
+  schoolPasswords?: Record<string, string>;
+}
+
+function toDate(iso: string | undefined): Date {
+  const d = iso ? new Date(iso) : new Date();
+  return Number.isNaN(d.getTime()) ? new Date() : d;
+}
+
+/**
+ * ERASES everything the user owns (classes, homework, exams, tasks,
+ * disruptions, grade history, archive, sync log, pretend grades, settings,
+ * PowerSchool + other-school logins) and replaces it with `dump`, in ONE
+ * transaction — if anything fails nothing changes. Keeps the account itself,
+ * its sessions and API tokens. Every row gets a fresh id (and references are
+ * remapped), so a backup taken from a different account can never collide
+ * with rows that still exist.
+ */
+export async function replaceAccountData(userId: string, dump: AccountDump, secrets: ImportSecrets = {}): Promise<void> {
+  const connection = await getDb().getConnection();
+  try {
+    await connection.beginTransaction();
+    for (const table of [
+      'settings', 'disruptions', 'homework', 'exams', 'tasks', 'classes', 'school_accounts',
+      'grade_history', 'archived_classes', 'grade_sandbox', 'sync_log', 'powerschool_sync_status',
+    ]) {
+      await connection.execute(`DELETE FROM \`${table}\` WHERE user_id = ?`, [userId]);
+    }
+
+    const classIds = new Map<string, string>();
+    const hwIds = new Map<string, string>();
+    for (const c of dump.classes) classIds.set(c.id, uuid());
+    for (const h of dump.homework) hwIds.set(h.id, uuid());
+    const mapClass = (id: string | undefined) => (id ? classIds.get(id) : undefined);
+
+    for (const c of dump.classes) {
+      await connection.execute(
+        `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          classIds.get(c.id)!, userId, c.name, c.teacher ?? '', c.room ?? '', c.color ?? '', c.period ?? 0,
+          c.startTime ?? '', c.endTime ?? '', JSON.stringify(c.days ?? []),
+          c.dayTimes ? JSON.stringify(c.dayTimes) : null,
+          c.semester ?? '', c.source ?? null, c.sourceId ?? null,
+          c.grade ?? null, c.gradePercent ?? null,
+          c.categoryWeights ? JSON.stringify(c.categoryWeights) : null,
+          c.weightSource ?? null, c.isAp ? 1 : 0, c.schoolName ?? null, c.sortOrder ?? null,
+        ],
+      );
+    }
+    for (const h of dump.homework) {
+      await connection.execute(
+        `INSERT INTO homework (id, user_id, class_id, title, description, due_date, completed, stage_id, stages, due_timing, priority, source, source_id, score, category, flags, teacher_note, score_percent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hwIds.get(h.id)!, userId, mapClass(h.classId) ?? '', h.title, h.description ?? '', h.dueDate ?? '',
+          h.completed ? 1 : 0, h.stageId ?? null, h.stages?.length ? JSON.stringify(h.stages) : null,
+          h.dueTiming ?? null, h.priority ?? 'medium', h.source ?? 'manual', h.sourceId ?? null,
+          h.score ?? null, h.category ?? null, h.flags ?? null, h.teacherNote ?? null, h.scorePercent ?? null,
+        ],
+      );
+    }
+    for (const e of dump.exams) {
+      await connection.execute(
+        `INSERT INTO exams (id, user_id, class_id, title, date, start_time, end_time, location, notes, weight_percent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [uuid(), userId, mapClass(e.classId) ?? '', e.title, e.date ?? '', e.startTime ?? '', e.endTime ?? '', e.location ?? '', e.notes ?? '', e.weightPercent ?? null],
+      );
+    }
+    for (const t of dump.tasks) {
+      await connection.execute(
+        `INSERT INTO tasks (id, user_id, title, description, due_date, completed, stage_id, stages, due_timing, priority, category, class_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuid(), userId, t.title, t.description ?? '', t.dueDate ?? '', t.completed ? 1 : 0, t.stageId ?? null,
+          t.stages?.length ? JSON.stringify(t.stages) : null, t.dueTiming ?? null, t.priority ?? 'medium',
+          t.category || 'General', mapClass(t.classId) ?? null,
+        ],
+      );
+    }
+    for (const d of dump.disruptions) {
+      await connection.execute(
+        `INSERT INTO disruptions (id, user_id, date, end_date, type, label, period_overrides, source_day_of_week)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [uuid(), userId, d.date, d.endDate || d.date, d.type, d.label ?? '', JSON.stringify(d.periodOverrides ?? []), d.sourceDayOfWeek ?? null],
+      );
+    }
+    for (const g of dump.gradeHistory) {
+      const classId = mapClass(g.classId);
+      if (!classId) continue;
+      await connection.execute(
+        `INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [uuid(), userId, classId, g.gradePercent ?? null, g.letter ?? null, g.semester ?? '', toDate(g.capturedAt)],
+      );
+    }
+    for (const a of dump.archivedClasses) {
+      await connection.execute(
+        `INSERT INTO archived_classes (id, user_id, name, teacher, period, grade, grade_percent, is_ap, school_year, archived_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [uuid(), userId, a.name, a.teacher ?? '', a.period ?? 0, a.grade ?? null, a.gradePercent ?? null, a.isAp ? 1 : 0, a.schoolYear ?? '', toDate(a.archivedAt)],
+      );
+    }
+    for (const e of dump.syncLog) {
+      const entityId = e.entityType === 'class' ? (classIds.get(e.entityId) ?? e.entityId)
+        : e.entityType === 'homework' ? (hwIds.get(e.entityId) ?? e.entityId) : e.entityId;
+      await connection.execute(
+        `INSERT INTO sync_log (id, user_id, sync_id, occurred_at, entity_type, entity_id, class_id, label, change_type, detail)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [uuid(), userId, e.syncId ?? '', toDate(e.occurredAt), e.entityType, entityId, mapClass(e.classId) ?? null, e.label ?? '', e.changeType, e.detail ?? ''],
+      );
+    }
+    // Pretend grades: keys are an assignment's sourceId (unchanged) or, when it has none, its id (remapped).
+    for (const [oldClassId, overrides] of Object.entries(dump.gradeSandbox)) {
+      const classId = classIds.get(oldClassId);
+      if (!classId || Object.keys(overrides).length === 0) continue;
+      const remapped: GradeSandboxOverrides = {};
+      for (const [k, v] of Object.entries(overrides)) remapped[hwIds.get(k) ?? k] = v;
+      await connection.execute(
+        `INSERT INTO grade_sandbox (user_id, class_id, overrides, updated_at) VALUES (?, ?, ?, ?)`,
+        [userId, classId, JSON.stringify(remapped), Date.now()],
+      );
+    }
+
+    const upsert = `INSERT INTO settings (user_id, \`key\`, value) VALUES (?, ?, ?)
+                    ON DUPLICATE KEY UPDATE value = VALUES(value)`;
+    for (const [k, v] of Object.entries(dump.settings)) {
+      if (CREDENTIAL_SETTING_KEYS.has(k) || k === 'powerschoolUrl') continue;
+      await connection.execute(upsert, [userId, k, v]);
+    }
+    if (dump.powerschool) {
+      await connection.execute(upsert, [userId, 'powerschoolUrl', dump.powerschool.url]);
+      await connection.execute(upsert, [userId, 'powerschoolUsername', encryptField(dump.powerschool.username)]);
+      // Without the password there is no usable login, so store none (sync stays unconfigured until it's re-entered).
+      if (secrets.powerschoolPassword) {
+        await connection.execute(upsert, [userId, 'powerschoolPassword', encryptCredential(secrets.powerschoolPassword)]);
+      }
+    }
+    for (const a of dump.otherSchools) {
+      const pw = secrets.schoolPasswords?.[a.id];
+      await connection.execute(
+        `INSERT INTO school_accounts (id, user_id, school_name, url, username, password) VALUES (?, ?, ?, ?, ?, ?)`,
+        [uuid(), userId, a.schoolName, a.url, encryptField(a.username), pw ? encryptCredential(pw) : ''],
+      );
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
 // ---- Grade history & sync log ----

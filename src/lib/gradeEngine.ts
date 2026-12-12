@@ -1,9 +1,10 @@
 // Pure grade-math functions — no DB/fetch dependencies.
-// All percent values are 0–100. Point values from PowerSchool are unreliable,
-// so grades use equal-weight-per-assignment within each category.
-// Results are labeled "estimated" in the UI to reflect this simplification.
+// All percent values are 0–100. See "The grade model" below for how a class
+// grade is computed; results are labeled "estimated" in the UI because they
+// are our recalculation, not PowerSchool's own number.
 
 import type { Homework } from '@/types';
+import { parseScorePercent } from '@/lib/grades';
 
 /**
  * Whole-letter-grade 4.0-scale GPA points for a percent grade (0-100) — A is
@@ -51,11 +52,114 @@ function categoriesMatch(a: string, b: string): boolean {
   return short.length >= 3 && long.startsWith(short);
 }
 
-/** Equal-weight mean of scorePercent for graded assignments in one category. */
-export function categoryAverage(assignments: Homework[], category: string): number | undefined {
-  const graded = assignments.filter((h) => categoriesMatch(h.category ?? '', category) && h.scorePercent !== undefined);
+// ---------------------------------------------------------------------------
+// The grade model. PowerSchool computes a class grade one of two ways:
+//   • weighted classes — each category's percent is (points earned ÷ points
+//     possible) across that category's graded items, then the category
+//     percents are combined by the weight table (categories with nothing
+//     graded yet drop out and the rest are re-normalised);
+//   • points classes (no weight table) — total points earned ÷ total possible.
+// Everything below mirrors that, so a 100-point test moves a grade far more
+// than a 5-point worksheet. When an item's points aren't known (the score
+// text is a bare percent or letter) its points possible are estimated from
+// the other items so one oddly-formatted score can't skew the result; if no
+// item has points at all, items count equally (a plain mean of percents).
+// ---------------------------------------------------------------------------
+
+/** Items flagged Exempt are left out of the grade entirely. */
+function isExempt(h: Homework): boolean {
+  return !!h.flags && /exempt/i.test(h.flags);
+}
+
+/** The percent an assignment counts for, or undefined while ungraded / exempt. A bare number with no "/total" is NOT treated as a percent (it is a points value of unknown size). */
+export function gradedPercent(h: Homework): number | undefined {
+  if (isExempt(h)) return undefined;
+  if (h.scorePercent !== undefined && Number.isFinite(h.scorePercent)) return h.scorePercent;
+  const p = parseScorePercent(h.score);
+  return p === null ? undefined : p;
+}
+
+/** Points possible parsed from score text like "18/20" or "--/30"; undefined when not shown. */
+export function pointsPossible(h: Homework): number | undefined {
+  const m = (h.score ?? '').match(/\/\s*(\d+(?:\.\d+)?)/);
+  if (!m) return undefined;
+  const n = parseFloat(m[1]);
+  return n > 0 ? n : undefined;
+}
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+/** Points-weighted percent over a set of graded items (see model notes above). */
+export function pooledPercent(items: Homework[]): { percent: number; estimated: boolean } | undefined {
+  const graded = items
+    .map((h) => ({ percent: gradedPercent(h), possible: pointsPossible(h) }))
+    .filter((x): x is { percent: number; possible: number | undefined } => x.percent !== undefined);
   if (graded.length === 0) return undefined;
-  return graded.reduce((sum, h) => sum + (h.scorePercent ?? 0), 0) / graded.length;
+  const known = graded.filter((g) => g.possible !== undefined).map((g) => g.possible as number);
+  if (known.length === 0) {
+    return { percent: graded.reduce((s, g) => s + g.percent, 0) / graded.length, estimated: false };
+  }
+  const fill = median(known);
+  let earned = 0;
+  let possible = 0;
+  for (const g of graded) {
+    const p = g.possible ?? fill;
+    earned += (g.percent / 100) * p;
+    possible += p;
+  }
+  return { percent: (earned / possible) * 100, estimated: known.length < graded.length };
+}
+
+/** Percent for one weight category (points-weighted over its graded items). */
+export function categoryAverage(assignments: Homework[], category: string): number | undefined {
+  return pooledPercent(assignments.filter((h) => categoriesMatch(h.category ?? '', category)))?.percent;
+}
+
+/** The one weight category an assignment belongs to: an exact (normalised) name match wins, otherwise the closest prefix match. Never more than one, so nothing is counted twice. */
+function bestCategory(category: string | undefined, weightNames: string[]): string | undefined {
+  const x = normCat(category ?? '');
+  if (!x) return undefined;
+  const exact = weightNames.find((n) => normCat(n) === x);
+  if (exact) return exact;
+  let best: string | undefined;
+  let bestDiff = Infinity;
+  for (const n of weightNames) {
+    if (!categoriesMatch(category ?? '', n)) continue;
+    const diff = Math.abs(normCat(n).length - x.length);
+    if (diff < bestDiff) { best = n; bestDiff = diff; }
+  }
+  return best;
+}
+
+function weightedCalc(
+  assignments: Homework[],
+  weights: Record<string, number>,
+): { grade: number; estimated: boolean } | undefined {
+  const names = Object.keys(weights).filter((n) => weights[n] > 0);
+  const buckets = new Map<string, Homework[]>();
+  for (const h of assignments) {
+    const cat = bestCategory(h.category, names);
+    if (!cat) continue;
+    const arr = buckets.get(cat) ?? [];
+    arr.push(h);
+    buckets.set(cat, arr);
+  }
+  const active: { weight: number; avg: number }[] = [];
+  let estimated = false;
+  for (const [cat, items] of buckets) {
+    const r = pooledPercent(items);
+    if (r) {
+      active.push({ weight: weights[cat], avg: r.percent });
+      if (r.estimated) estimated = true;
+    }
+  }
+  if (active.length === 0) return undefined;
+  const total = active.reduce((s, { weight }) => s + weight, 0);
+  return { grade: active.reduce((s, { weight, avg }) => s + (weight / total) * avg, 0), estimated };
 }
 
 /**
@@ -66,15 +170,12 @@ export function overallGrade(
   assignments: Homework[],
   weights: Record<string, number>,
 ): number | undefined {
-  const active: { weight: number; avg: number }[] = [];
-  for (const [cat, weight] of Object.entries(weights)) {
-    const avg = categoryAverage(assignments, cat);
-    if (avg !== undefined) active.push({ weight, avg });
-  }
-  if (active.length === 0) return undefined;
-  const total = active.reduce((s, { weight }) => s + weight, 0);
-  if (total === 0) return undefined;
-  return active.reduce((s, { weight, avg }) => s + (weight / total) * avg, 0);
+  return weightedCalc(assignments, weights)?.grade;
+}
+
+/** Whether an assignment's category is one the weight table knows about (otherwise it can't move a weighted grade). */
+export function categoryIsWeighted(category: string | undefined, weights: Record<string, number>): boolean {
+  return bestCategory(category, Object.keys(weights).filter((n) => weights[n] > 0)) !== undefined;
 }
 
 /**
@@ -175,14 +276,14 @@ export function missingWorkImpact(
   );
   if (missing.length === 0) return [];
 
-  const baseGrade = overallGrade(assignments, weights) ?? 100;
+  const baseGrade = calcGrade(assignments, weights).grade ?? 100;
 
   const results = missing.map((hw) => {
     const withZero: Homework = { ...hw, scorePercent: 0 };
-    const projected = overallGrade(
+    const projected = calcGrade(
       [...assignments.filter((h) => h.id !== hw.id), withZero],
       weights,
-    ) ?? baseGrade;
+    ).grade ?? baseGrade;
     return { homework: hw, gradeImpactPercent: Math.max(0, baseGrade - projected) };
   });
 
@@ -196,36 +297,47 @@ export interface GradePrediction {
   newGrade?: number;
   /** 'weighted' = real category weights were applied; 'average' = no usable category weights, so it's computed from total points (or an equal-weight mean when points are unknown) — an estimate. */
   method: 'weighted' | 'average';
+  /** True when some items' points possible had to be estimated. */
+  estimated?: boolean;
+  /** Our recalculated current grade minus PowerSchool's, when both exist. A big gap means the estimate is less trustworthy. */
+  modelGap?: number;
 }
 
-function calcGrade(assignments: Homework[], weights: Record<string, number>): { grade?: number; method: 'weighted' | 'average' } {
-  const weighted = overallGrade(assignments, weights);
-  if (weighted !== undefined) return { grade: weighted, method: 'weighted' };
-  const scored = assignments.filter((h) => h.scorePercent !== undefined);
-  if (scored.length === 0) return { grade: undefined, method: 'average' };
-  // No category weights usually means a points-based class (PowerSchool shows
-  // an empty weight table): the grade is total points earned / total points
-  // possible, so a 100-point test moves it far more than a 5-point worksheet.
-  // Points possible come from the score text ("15/15", or "--/100" while
-  // still ungraded). Falls back to a plain mean when any count is unknown.
-  const possible = scored.map((h) => {
-    const m = (h.score ?? '').match(/\/\s*(\d+(?:\.\d+)?)/);
-    return m ? parseFloat(m[1]) : 0;
-  });
-  if (possible.every((p) => p > 0)) {
-    const total = possible.reduce((a, b) => a + b, 0);
-    const earned = scored.reduce((sum, h, i) => sum + ((h.scorePercent ?? 0) / 100) * possible[i], 0);
-    return { grade: (earned / total) * 100, method: 'average' };
-  }
-  return { grade: scored.reduce((s, h) => s + (h.scorePercent ?? 0), 0) / scored.length, method: 'average' };
+export function calcGrade(assignments: Homework[], weights: Record<string, number>): { grade?: number; method: 'weighted' | 'average'; estimated: boolean } {
+  const weighted = weightedCalc(assignments, weights);
+  if (weighted) return { grade: weighted.grade, method: 'weighted', estimated: weighted.estimated };
+  const pooled = pooledPercent(assignments);
+  if (!pooled) return { grade: undefined, method: 'average', estimated: false };
+  return { grade: pooled.percent, method: 'average', estimated: pooled.estimated };
 }
 
 /**
- * Predicts the class grade if ONE assignment scored `percent`. Computes the
- * grade with and without that change and applies the difference to
- * PowerSchool's own reported grade (when known), so the "old grade" shown
- * is exactly what the student sees in PowerSchool rather than our slightly
- * different re-calculation.
+ * Projects the class grade after `updated` replaces `assignments`, anchored on
+ * PowerSchool's own grade (when known): the old grade shown is exactly what
+ * the student sees, and the change is our calculated difference between the
+ * two states. Both states always go through the same model — a weighted
+ * grade is never compared against a points grade.
+ */
+export function projectGrade(
+  assignments: Homework[],
+  updated: Homework[],
+  weights: Record<string, number>,
+  officialGrade?: number | null,
+): GradePrediction {
+  const before = calcGrade(assignments, weights);
+  const after = calcGrade(updated, weights);
+  const estimated = before.estimated || after.estimated;
+  const modelGap = officialGrade != null && before.grade !== undefined && before.method === after.method
+    ? before.grade - officialGrade
+    : undefined;
+  if (officialGrade != null && before.grade !== undefined && after.grade !== undefined && before.method === after.method) {
+    return { oldGrade: officialGrade, newGrade: Math.max(0, officialGrade + (after.grade - before.grade)), method: after.method, estimated, modelGap };
+  }
+  return { oldGrade: officialGrade ?? before.grade, newGrade: after.grade, method: after.method, estimated, modelGap };
+}
+
+/**
+ * Predicts the class grade if ONE assignment scored `percent` (see projectGrade).
  */
 export function predictGradeChange(
   assignments: Homework[],
@@ -234,13 +346,25 @@ export function predictGradeChange(
   percent: number,
   officialGrade?: number | null,
 ): GradePrediction {
-  const before = calcGrade(assignments, weights);
-  const updated = assignments.map((h) => (h.id === assignmentId ? { ...h, scorePercent: percent } : h));
-  const after = calcGrade(updated, weights);
-  // Weighted-before but average-after (or vice versa) can't be compared fairly.
-  const method = after.method;
-  if (officialGrade != null && before.grade !== undefined && after.grade !== undefined && before.method === after.method) {
-    return { oldGrade: officialGrade, newGrade: Math.max(0, officialGrade + (after.grade - before.grade)), method };
-  }
-  return { oldGrade: officialGrade ?? before.grade, newGrade: after.grade, method };
+  const updated = assignments.map((h) => (h.id === assignmentId ? withPercent(h, percent) : h));
+  return projectGrade(assignments, updated, weights, officialGrade);
+}
+
+/** A copy of the assignment scored at `percent` (and no longer exempt, since a pretend score is meant to count). */
+function withPercent(h: Homework, percent: number): Homework {
+  const flags = h.flags ? h.flags.replace(/exempt/gi, '').replace(/\s{2,}/g, ' ').trim() : h.flags;
+  return { ...h, scorePercent: percent, flags: flags || undefined };
+}
+
+/** Key a pretend score is stored under: stable across syncs when PowerSchool gave the item an id. */
+export function overrideKey(h: Homework): string {
+  return h.sourceId ?? h.id;
+}
+
+/** The assignments with pretend scores applied (key = overrideKey). */
+export function applyOverrides(assignments: Homework[], overrides: Record<string, number>): Homework[] {
+  return assignments.map((h) => {
+    const v = overrides[overrideKey(h)];
+    return v === undefined ? h : withPercent(h, v);
+  });
 }

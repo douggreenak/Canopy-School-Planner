@@ -124,9 +124,9 @@ export async function withApiAuth(
 export const MAX_BODY_BYTES = 64 * 1024;
 
 /** Parse a small JSON object body; rejects oversized or non-object payloads. */
-export async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+export async function readJsonBody(request: Request, maxBytes: number = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) throw new ApiError(413, 'Request body too large.');
+  if (text.length > maxBytes) throw new ApiError(413, 'Request body too large.');
   let v: unknown;
   try { v = JSON.parse(text); } catch { throw new ApiError(400, 'Body must be valid JSON.'); }
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ApiError(400, 'Body must be a JSON object.');

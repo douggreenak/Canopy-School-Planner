@@ -57,6 +57,7 @@ import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import {
   gradeColor,
   letterFromPercent,
+  homeworkPercent,
   flagSeverity,
   statusCounts,
   relativeDueLabel,
@@ -245,9 +246,9 @@ export default function GradesPage() {
   const missingWorkItems = useMemo(() => {
     const all: { cls: SchoolClass; homework: Homework; gradeImpactPercent: number }[] = [];
     for (const cls of psClasses) {
-      if (!cls.categoryWeights || Object.keys(cls.categoryWeights).length === 0) continue;
       const hw = homeworkByClass.get(cls.id) ?? [];
-      const impacts = missingWorkImpact(hw, cls.categoryWeights);
+      // Weighted classes use their category weights; the rest are graded on total points (the engine handles both).
+      const impacts = missingWorkImpact(hw, cls.categoryWeights ?? {});
       for (const impact of impacts) {
         all.push({ cls, homework: impact.homework, gradeImpactPercent: impact.gradeImpactPercent });
       }
@@ -796,7 +797,7 @@ export default function GradesPage() {
                       </Box>
                       <Stack divider={<Divider />} spacing={0}>
                           {recent.map((h) => {
-                            const pct = h.scorePercent ?? null;
+                            const pct = homeworkPercent(h);
                             const scoreColor = pct != null ? gradeColor(pct, theme) : theme.palette.text.secondary;
                             const stripeColor = isMissing(h)
                               ? theme.palette.error.main

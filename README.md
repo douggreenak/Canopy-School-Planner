@@ -85,7 +85,10 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **Grade velocity alerts** — chips on grade cards show week-over-week change (↑2.1% / ↓0.8%)
 - **Missing-work triage** — cross-class panel ranked by grade impact ("Lab Report 3 — could cost up to 5.2%")
 - **What-if calculator** — pick a category and hypothetical score; see projected grade live
-- **Final Exam Calculator** — enter final exam weight; instantly see what score you need for A, A−, B+, …
+- **Final Exam Calculator** — enter final exam weight; instantly see what score you need for A, B, C, D, with a letter-grade bar and (when you have at least 4 graded quizzes/tests) a bell curve of how likely each letter is. Probabilities are based only on your quiz and test scores; with too little data none is shown
+- **Points-accurate grade model** — categories pool points earned ÷ points possible (like PowerSchool), exempt items are ignored, and projections are anchored on the official grade
+- **Grade Sandbox** — per-class toggle to type pretend scores on any assignment and see what your grade could have been. Autosaves, can be reloaded next time, has Reset changes, and never touches real grades
+- **Backup & Restore** — Settings exports the whole account as unencrypted JSON (no passwords) and imports one, erasing and replacing the account's data. Both ask for your password; import asks for the PowerSchool password if sync was on
 - **Exam stakes framing** — "Worth 20% — below 75% drops you to a B−" shown on exam cards when weights are set
 
 ### Long-term Tracking

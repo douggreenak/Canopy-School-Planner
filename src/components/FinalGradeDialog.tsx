@@ -18,27 +18,24 @@ import Alert from '@mui/material/Alert';
 import GradingIcon from '@mui/icons-material/Grading';
 import { useEnterConfirm } from '@/lib/hooks';
 import GradeOutlookChart from '@/components/GradeOutlookChart';
-import { buildOutlook, scoreSpread } from '@/lib/gradeOutlook';
+import { buildOutlook, fitScoreModel, quizTestScores } from '@/lib/gradeOutlook';
+import type { Homework } from '@/types';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   currentGrade: number | null;
   className?: string;
-  /** Percent scores on this class's graded assignments — sets where the bell curve is centered. */
-  pastScores?: number[];
+  /** This class's assignments — the graded quizzes and tests among them are what the probability is based on. */
+  homework?: Homework[];
 }
 
+// Whole letters only: an A- is just an A (A+/A/A- all merge, likewise B, C, D).
 const TARGETS = [
-  { label: 'A',  min: 93 },
-  { label: 'A-', min: 90 },
-  { label: 'B+', min: 87 },
-  { label: 'B',  min: 83 },
-  { label: 'B-', min: 80 },
-  { label: 'C+', min: 77 },
-  { label: 'C',  min: 73 },
-  { label: 'C-', min: 70 },
-  { label: 'D',  min: 60 },
+  { label: 'A', min: 90 },
+  { label: 'B', min: 80 },
+  { label: 'C', min: 70 },
+  { label: 'D', min: 60 },
 ];
 
 function neededScore(currentGrade: number, finalWeightPct: number, targetPct: number): number {
@@ -46,19 +43,19 @@ function neededScore(currentGrade: number, finalWeightPct: number, targetPct: nu
   return (targetPct - courseworkWeight * currentGrade) / (finalWeightPct / 100);
 }
 
-export default function FinalGradeDialog({ open, onClose, currentGrade, className, pastScores }: Props) {
+export default function FinalGradeDialog({ open, onClose, currentGrade, className, homework }: Props) {
   const [finalWeight, setFinalWeight] = useState('20');
 
   const weight = parseFloat(finalWeight);
   const validWeight = !isNaN(weight) && weight > 0 && weight <= 100;
   const hasGrade = currentGrade != null;
 
+  const testScores = useMemo(() => quizTestScores(homework ?? []), [homework]);
   const outlook = useMemo(() => {
     if (currentGrade == null || !validWeight) return null;
-    const { mean, sd } = scoreSpread(pastScores ?? [], currentGrade);
     const w = weight / 100;
-    return buildOutlook((score) => (1 - w) * currentGrade + w * score, mean, sd);
-  }, [currentGrade, validWeight, weight, pastScores]);
+    return buildOutlook((score) => (1 - w) * currentGrade + w * score, fitScoreModel(testScores), currentGrade);
+  }, [currentGrade, validWeight, weight, testScores]);
 
   return (
     <Dialog open={open} onClose={onClose} onKeyDown={useEnterConfirm(open, onClose)} maxWidth="xs" fullWidth>
@@ -113,7 +110,7 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
               <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                 Final Grade Outlook
               </Typography>
-              <GradeOutlookChart outlook={outlook} what="final exam" />
+              <GradeOutlookChart outlook={outlook} what="final exam" sampleCount={testScores.length} />
             </Box>
           )}
 

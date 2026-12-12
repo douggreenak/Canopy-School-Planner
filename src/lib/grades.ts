@@ -31,7 +31,7 @@ export function letterFromPercent(p: number): string {
 }
 
 // Parse a raw score string into a percentage when possible. Accepts
-// "18/20", "95%", "95", "B+", "—". Returns null if it can't infer a number.
+// "18/20", "95%". Returns null when it can't infer a percent (a bare "95", a letter, "—").
 export function parseScorePercent(raw: string | undefined): number | null {
   if (!raw) return null;
   const txt = raw.replace(/\s+/g, ' ').trim();
@@ -44,11 +44,8 @@ export function parseScorePercent(raw: string | undefined): number | null {
   }
   const pct = txt.match(/(\d+(?:\.\d+)?)\s*%/);
   if (pct) return parseFloat(pct[1]);
-  const bare = txt.match(/^-?(\d+(?:\.\d+)?)$/);
-  if (bare) {
-    const n = parseFloat(bare[1]);
-    if (n >= 0 && n <= 150) return n;
-  }
+  // A bare number ("18") is a points value with no total, NOT a percent —
+  // guessing it was out of 100 produced wrong percentages and grades.
   return null;
 }
 

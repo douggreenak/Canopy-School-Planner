@@ -40,7 +40,11 @@ function assertSafe(url) {
 let startedDb = false;
 let server = null;
 async function cleanup() {
-  if (server && !server.killed) server.kill('SIGTERM');
+  // The app runs as nice → npx → node; killing only the wrapper left the actual
+  // next-server orphaned (one per test run), so signal the whole process group.
+  if (server && !server.killed) {
+    try { process.kill(-server.pid, 'SIGTERM'); } catch { server.kill('SIGTERM'); }
+  }
   if (startedDb) spawnSync('bash', [join(root, 'scripts/test-db.sh'), 'stop'], { stdio: 'ignore' });
 }
 // Clean up on EVERY way out (Ctrl-C, kill, terminal closed, crash) so an
@@ -89,6 +93,7 @@ async function waitFor(url, ms) {
     NEXT_TELEMETRY_DISABLED: '1',
     CHROME_PATH: process.env.CHROME_PATH || '',
     CANOPY_LOW_CPU: '1',
+    E2E_SHOTS_DIR: process.env.E2E_SHOTS_DIR || '', // optional: tests save screenshots here
   };
 
   let code = 1;
@@ -99,7 +104,7 @@ async function waitFor(url, ms) {
       if (b.status !== 0) throw new Error('build failed');
     }
     console.log(`› starting app on ${BASE} (database: ${new URL(dbUrl).host}/${new URL(dbUrl).pathname.slice(1)})`);
-    server = spawn('nice', [...LOW, 'npx', 'next', 'start', '-p', PORT, '-H', '127.0.0.1'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    server = spawn('nice', [...LOW, 'npx', 'next', 'start', '-p', PORT, '-H', '127.0.0.1'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     server.stdout.on('data', (d) => process.env.E2E_VERBOSE && process.stdout.write(d));
     server.stderr.on('data', (d) => process.env.E2E_VERBOSE && process.stderr.write(d));
     let exited = false;

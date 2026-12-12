@@ -73,7 +73,7 @@ export default function WhatIfDialog({ open, onClose, cls, homework }: Props) {
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           Pick a category and hypothetical score — see how it would move your overall grade.
           <Box component="span" sx={{ display: 'block', mt: 0.5, fontSize: '0.7rem', color: 'text.disabled' }}>
-            Estimated using equal weight per assignment within each category.
+            Estimated the way PowerSchool does it: points earned ÷ points possible within each category, then the category weights.
           </Box>
         </Typography>
 

@@ -367,6 +367,11 @@ export function useSyncLog(classId?: string, limit = 200) {
   return useFetch<SyncLogEntry[]>(url);
 }
 
+/** Saved pretend grades for every class: { classId: { assignmentKey: percent } }. */
+export function useGradeSandboxes() {
+  return useFetch<Record<string, Record<string, number>>>('/api/grade-sandbox');
+}
+
 export function useSettings() {
   return useFetch<Partial<AppSettings>>('/api/settings');
 }
