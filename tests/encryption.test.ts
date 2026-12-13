@@ -221,4 +221,26 @@ describe('encrypting an existing database', () => {
     await after.initializeDatabase();
     expect(await snapshot(after, USER)).toEqual(beforeSnapshot);
   });
+
+  it('converts many rows in batches without skipping or mixing any up', async () => {
+    const db = await boot(undefined);
+    await db.initializeDatabase();
+    // Uneven rows (some columns empty, some large) across several batches.
+    const rows = Array.from({ length: 450 }, (_, i) => [
+      `bulk-${i}`, `bulk-user-${i % 3}`, `cls-${i}`, `title ${i} é`, i % 3 ? `note ${i}` : '', i % 7 ? null : 'y'.repeat(30_000) + i,
+    ]);
+    await raw.query('INSERT INTO homework (id, user_id, class_id, title, description, teacher_note) VALUES ?', [rows]);
+    const read = async () => {
+      const [r] = await raw.query<RowDataPacket[]>(`SELECT id, title, description, teacher_note FROM homework WHERE id LIKE 'bulk-%' ORDER BY id`);
+      return r.map((x) => [x.id, x.title, x.description, x.teacher_note]);
+    };
+    const before = await read();
+    const enc = await boot(KEY);
+    await enc.initializeDatabase();
+    expect((await enc.getEncryptionStatus()).plaintext).toBe(0);
+    const titles = (await enc.getHomework('bulk-user-1')).map((h) => `${h.id}|${h.title}`).sort();
+    expect(titles).toEqual(rows.filter((r) => r[1] === 'bulk-user-1').map((r) => `${r[0]}|${r[3]}`).sort());
+    await (await boot(KEY, 'decrypt')).initializeDatabase();
+    expect(await read()).toEqual(before);
+  });
 });

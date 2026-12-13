@@ -1,7 +1,7 @@
 // ============================================================
 // Converts an existing database to (or back from) encrypted student data.
 //
-// Safe to run repeatedly and to interrupt: each row is one atomic UPDATE,
+// Safe to run repeatedly and to interrupt: each write is one atomic UPDATE,
 // rows already converted are skipped, and readers accept a mix of plain and
 // encrypted values. Columns are widened before anything is encrypted, so a
 // ciphertext can never be truncated.
@@ -146,40 +146,79 @@ async function convertTable(pool: Pool, table: string, spec: TableSpec, directio
     spec.columns.map(() => prefix),
   );
   const isOurs = (v: string) => v.startsWith(prefix.slice(0, -1));
-  let converted = 0;
+  const changes: RowChange[] = [];
   for (const row of rows) {
-    const sets: string[] = [];
-    const next: unknown[] = [];
-    const guards: string[] = [];
-    const previous: unknown[] = [];
+    const values: RowChange['values'] = [];
     for (const column of spec.columns) {
       const value = row[column];
       if (value === null || value === '') continue;
       if (typeof value !== 'string') throw new Error(`Encryption setup: unexpected ${typeof value} in ${table}.${column}.`);
       if (isOurs(value) === (direction === 'encrypt')) continue;
       const context = fieldContext(table, column, row.user_id as string);
-      let out: string;
+      let next: string;
       if (direction === 'encrypt') {
-        out = encryptValue(value, context);
+        next = encryptValue(value, context);
         // Prove the value can be read back before the original is replaced.
-        if (decryptValue(out, context) !== value) throw new Error(`Encryption setup: round trip failed for ${table}.${column}.`);
+        if (decryptValue(next, context) !== value) throw new Error(`Encryption setup: round trip failed for ${table}.${column}.`);
       } else {
-        out = decryptValue(value, context);
+        next = decryptValue(value, context);
       }
-      sets.push(`${q(column)} = ?`);
-      next.push(out);
-      guards.push(`BINARY ${q(column)} = BINARY ?`);
-      previous.push(value);
+      values.push({ column, previous: value, next });
     }
-    if (sets.length === 0) continue;
-    // Guarded on the old values: if the app changed the row meanwhile, leave it for the next pass.
-    converted += await update(
-      pool,
-      `UPDATE ${q(table)} SET ${sets.join(', ')} WHERE ${[...spec.key.map((k) => `${q(k)} = ?`), ...guards].join(' AND ')}`,
-      [...next, ...spec.key.map((k) => row[k]), ...previous],
-    );
+    if (values.length) changes.push({ key: spec.key.map((k) => row[k]), values });
   }
+
+  let converted = 0;
+  for (const batch of batches(changes)) converted += await writeBatch(pool, table, spec, batch);
   return converted;
+}
+
+interface RowChange {
+  key: unknown[];
+  values: { column: string; previous: string; next: string }[];
+}
+
+// One request per row is too slow against a remote database: a few thousand rows
+// would outlast a serverless function. Rows are grouped, within a size limit.
+const BATCH_ROWS = 100;
+const BATCH_CHARS = 500_000;
+
+function* batches(changes: RowChange[]): Generator<RowChange[]> {
+  let batch: RowChange[] = [];
+  let size = 0;
+  for (const change of changes) {
+    const chars = change.values.reduce((n, v) => n + v.previous.length + v.next.length, 0);
+    if (batch.length && (batch.length >= BATCH_ROWS || size + chars > BATCH_CHARS)) {
+      yield batch;
+      batch = [];
+      size = 0;
+    }
+    batch.push(change);
+    size += chars;
+  }
+  if (batch.length) yield batch;
+}
+
+/**
+ * One atomic UPDATE for a group of rows. The CASEs pick each row's new value by
+ * its key only; the old values are checked in WHERE, so a row the app changed
+ * meanwhile is left for the next pass.
+ */
+async function writeBatch(pool: Pool, table: string, spec: TableSpec, batch: RowChange[]): Promise<number> {
+  const match = spec.key.map((k) => `${q(k)} = ?`).join(' AND ');
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  for (const column of spec.columns) {
+    const cases = batch.flatMap((row) => row.values.filter((v) => v.column === column).map((v) => ({ key: row.key, next: v.next })));
+    if (!cases.length) continue;
+    sets.push(`${q(column)} = CASE ${cases.map(() => `WHEN ${match} THEN ?`).join(' ')} ELSE ${q(column)} END`);
+    for (const c of cases) params.push(...c.key, c.next);
+  }
+  const wheres = batch.map((row) => {
+    params.push(...row.key, ...row.values.map((v) => v.previous));
+    return `(${[match, ...row.values.map((v) => `BINARY ${q(v.column)} = BINARY ?`)].join(' AND ')})`;
+  });
+  return update(pool, `UPDATE ${q(table)} SET ${sets.join(', ')} WHERE ${wheres.join(' OR ')}`, params);
 }
 
 async function convertUsernames(pool: Pool, direction: Direction): Promise<number> {
