@@ -66,6 +66,8 @@ jobs:
       - run: npm ci
       - name: Build + API, database and browser tests
         run: npm run test:e2e
+      - name: Fresh database (the tests use fixed ids)
+        run: mysql --protocol=tcp -h 127.0.0.1 -u root -e "DROP DATABASE canopy_test; CREATE DATABASE canopy_test CHARACTER SET utf8mb4"
       - name: The same tests with student data encrypted
         run: npm run test:e2e
         env:
