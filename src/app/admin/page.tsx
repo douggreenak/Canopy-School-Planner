@@ -50,7 +50,7 @@ function StatCard({ label, value, icon, sub }: { label: string; value: number | 
 
 export default function AdminPage() {
   const router = useRouter();
-  const [stats, setStats] = useState<SystemStats | null>(null);
+  const [stats, setStats] = useState<(SystemStats & { encryption?: { enabled: boolean; encrypted: number; plaintext: number } }) | null>(null);
   const [error, setError] = useState('');
   const [confirmUsername, setConfirmUsername] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -120,6 +120,15 @@ export default function AdminPage() {
 
       {stats && (
         <>
+          {stats.encryption && (
+            <Alert severity={stats.encryption.enabled && stats.encryption.plaintext === 0 ? 'success' : 'warning'} sx={{ mb: 3 }}>
+              {!stats.encryption.enabled
+                ? 'Student data is NOT encrypted in the database. Set DATA_ENCRYPTION_KEY and redeploy to turn encryption on.'
+                : stats.encryption.plaintext === 0
+                  ? `Student data is encrypted in the database (${stats.encryption.encrypted} values, none in plain text).`
+                  : `Encryption is on, but ${stats.encryption.plaintext} values are still in plain text. They are converted on the next server start.`}
+            </Alert>
+          )}
           <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 1 }}>
             Users
           </Typography>

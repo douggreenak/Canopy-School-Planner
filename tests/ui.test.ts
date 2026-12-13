@@ -3,7 +3,7 @@ import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import type { Browser, Page, ElementHandle } from 'puppeteer-core';
 import { BASE } from './helpers/env';
-import { register, client, demoClasses, makeClass, type Session } from './helpers/api';
+import { register, client, demoClasses, makeClass, type Session, userId } from './helpers/api';
 import { launch, signedInPage, clickButton, waitForText, sleep } from './helpers/browser';
 import { testDb } from './helpers/db';
 import { breakPresets } from '@/lib/breaks';
@@ -262,7 +262,7 @@ describe('transcript shows past school years', () => {
     const { session } = await seededUser(false);
     const db = await testDb();
     try {
-      const [[u]] = (await db.query('SELECT id FROM users WHERE username = ?', [session.username.toLowerCase()])) as unknown as [{ id: string }[]];
+      const u = { id: await userId(session) };
       await db.query('INSERT INTO archived_classes (id, user_id, name, teacher, period, grade, grade_percent, is_ap, school_year) VALUES (?,?,?,?,?,?,?,?,?)',
         ['old-1', u.id, 'AP Chemistry', 'Ms. Demo', 1, 'A', 96, 1, '2024-25']);
       await db.query('INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester, captured_at) VALUES (?,?,?,?,?,?,?)',

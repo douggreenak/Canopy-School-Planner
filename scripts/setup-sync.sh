@@ -339,10 +339,12 @@ main() {
   local env_file="${PROJECT_DIR}/.env"
   local existing_db_url=""
   local existing_cred_key=""
+  local existing_data_key=""
 
   if [ -f "$env_file" ]; then
     log_info "Found existing .env file."
     existing_db_url=$(grep -E '^DATABASE_URL=' "$env_file" | cut -d'=' -f2- | tr -d '"' | tr -d "'" || true)
+    existing_data_key=$(grep -E '^DATA_ENCRYPTION_KEY=' "$env_file" | cut -d'=' -f2- | tr -d '"' | tr -d "'" || true)
     existing_cred_key=$(grep -E '^CREDENTIAL_KEY=' "$env_file" | cut -d'=' -f2- | tr -d '"' | tr -d "'" || true)
   fi
 
@@ -361,6 +363,10 @@ main() {
 
   prompt_input "CREDENTIAL_KEY (optional — press Enter to leave blank)" "$existing_cred_key" cred_key
 
+  printf "  ${DIM}If the database is encrypted, this must match DATA_ENCRYPTION_KEY in Vercel exactly.${RESET}\n"
+  local data_key=""
+  prompt_secret "DATA_ENCRYPTION_KEY (press Enter if not set in Vercel)" "$existing_data_key" data_key
+
   # Write .env securely
   cat > "$env_file" << EOF
 # School Planner Local Sync Environment
@@ -369,6 +375,10 @@ EOF
 
   if [ -n "$cred_key" ]; then
     echo "CREDENTIAL_KEY=\"${cred_key}\"" >> "$env_file"
+  fi
+
+  if [ -n "$data_key" ]; then
+    echo "DATA_ENCRYPTION_KEY=\"${data_key}\"" >> "$env_file"
   fi
 
   echo 'NODE_ENV="production"' >> "$env_file"

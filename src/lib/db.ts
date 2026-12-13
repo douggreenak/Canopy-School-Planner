@@ -19,6 +19,8 @@ import { parseStages } from '@/lib/stages';
 import { detectApFromName, resolveIsApOnSync } from '@/lib/apDetection';
 import { schoolYearOf } from '@/lib/schoolYear';
 import { assertSafeTestDatabaseUrl } from '@/lib/testGuard';
+import { dataMode, seal, unseal, looksEncrypted, usernameToken } from '@/lib/dataCrypto';
+import { ENCRYPTED_COLUMNS, assertNotEncrypted, encryptDatabase, decryptDatabase, countEncryption } from '@/lib/dataMigration';
 
 // A single connection pool reused across requests/invocations.
 let _pool: Pool | null = null;
@@ -55,6 +57,8 @@ function getDb(): Pool {
 const DB_DOWN_CODES = new Set([
   'ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'PROTOCOL_CONNECTION_LOST', 'PROTOCOL_SEQUENCE_TIMEOUT',
+  // A missing or wrong data key: show the outage page rather than signing people out.
+  'CANOPY_DATA_KEY',
 ]);
 
 /** True when an error means the database server can't be reached (an outage),
@@ -67,8 +71,7 @@ export function isDbUnavailable(e: unknown): boolean {
   return err.cause ? isDbUnavailable(err.cause) : false;
 }
 
-// Convenience helper: run a query and return typed rows.
-async function query<T extends RowDataPacket>(
+async function rawQuery<T extends RowDataPacket>(
   sql: string,
   params: unknown[] = [],
 ): Promise<T[]> {
@@ -77,11 +80,51 @@ async function query<T extends RowDataPacket>(
   return rows;
 }
 
-// Convenience helper: run a write (INSERT / UPDATE / DELETE).
-async function execute(sql: string, params: unknown[] = []): Promise<void> {
+async function rawExecute(sql: string, params: unknown[] = []): Promise<void> {
   const pool = getDb();
   await pool.execute(sql, params as ExecuteValues[]);
 }
+
+// Settled once per process. With a key set, the schema is widened and existing
+// rows are encrypted before anything else runs; without one, an already
+// encrypted database is refused so plain text is never mixed back in.
+let _ready: Promise<void> | null = null;
+function ensureReady(): Promise<void> {
+  if (!_ready) {
+    const run = dataMode() === 'off' ? assertNotEncrypted(getDb()) : initializeDatabase();
+    _ready = run.catch((e) => { _ready = null; throw e; });
+  }
+  return _ready;
+}
+
+// Convenience helper: run a query and return typed rows.
+async function query<T extends RowDataPacket>(
+  sql: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  await ensureReady();
+  return rawQuery<T>(sql, params);
+}
+
+// Convenience helper: run a write (INSERT / UPDATE / DELETE).
+async function execute(sql: string, params: unknown[] = []): Promise<void> {
+  await ensureReady();
+  await rawExecute(sql, params);
+}
+
+/** Decrypt the student-data columns of a row. */
+function openRow<T extends Record<string, unknown>>(table: string, row: T, userId: string): T {
+  const out: Record<string, unknown> = { ...row };
+  for (const column of ENCRYPTED_COLUMNS[table].columns) {
+    if (column in out) out[column] = unseal(out[column], table, column, userId);
+  }
+  return out as T;
+}
+
+/** Sealer for one table and owner: s('name', value). */
+const sealer = (table: string, userId: string) => (column: string, value: unknown) => seal(value, table, column, userId);
+
+const compareText = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' });
 
 // Batched writes: run each query sequentially (mysql2 pools handle concurrency
 // efficiently; no complex transaction batching API is needed here).
@@ -107,7 +150,7 @@ async function columnExists(table: string, column: string): Promise<boolean> {
   const db = process.env.DATABASE_URL
     ? new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '')
     : '';
-  const rows = await query(
+  const rows = await rawQuery(
     `SELECT 1 FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
     [table, column],
@@ -123,13 +166,13 @@ async function addColumnIfMissing(
   definition: string,
 ): Promise<void> {
   if (!(await columnExists(table, column))) {
-    await execute(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
+    await rawExecute(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
   }
 }
 
 // Check if an index already exists on a table via INFORMATION_SCHEMA.
 async function indexExists(table: string, indexName: string): Promise<boolean> {
-  const rows = await query(
+  const rows = await rawQuery(
     `SELECT 1 FROM information_schema.STATISTICS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
     [table, indexName],
@@ -145,15 +188,57 @@ async function createIndexIfMissing(
   columnsExpr: string,
 ): Promise<void> {
   if (!(await indexExists(table, indexName))) {
-    await execute(`CREATE INDEX \`${indexName}\` ON \`${table}\` (${columnsExpr})`);
+    await rawExecute(`CREATE INDEX \`${indexName}\` ON \`${table}\` (${columnsExpr})`);
   }
 }
 
 // ---- Schema initialization ----
 
-export async function initializeDatabase() {
+let _initializing: Promise<void> | null = null;
+
+/** Create/upgrade the schema, then bring the stored data in line with the encryption setting. */
+export function initializeDatabase(): Promise<void> {
+  if (!_initializing) {
+    _initializing = initializeOnce()
+      .then(() => { _ready = Promise.resolve(); })
+      .finally(() => { _initializing = null; });
+  }
+  return _initializing;
+}
+
+async function initializeOnce(): Promise<void> {
+  const mode = dataMode();
+  if (mode === 'off') {
+    await createSchema();
+    await assertNotEncrypted(getDb());
+    return;
+  }
+  // One instance at a time: others wait here rather than write into columns that aren't widened yet.
+  const lock = await getDb().getConnection();
+  try {
+    const [rows] = await lock.query<RowDataPacket[]>(`SELECT GET_LOCK(CONCAT(DATABASE(), ':canopy_init'), 120) AS got`);
+    if (Number(rows[0]?.got) !== 1) throw new Error('Timed out waiting for database setup on another instance.');
+    try {
+      await createSchema();
+      if (mode === 'on') await encryptDatabase(getDb());
+      else await decryptDatabase(getDb());
+    } finally {
+      await lock.query(`SELECT RELEASE_LOCK(CONCAT(DATABASE(), ':canopy_init'))`);
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+export async function getEncryptionStatus(): Promise<{ enabled: boolean; encrypted: number; plaintext: number }> {
+  await ensureReady();
+  if (dataMode() === 'off') return { enabled: false, encrypted: 0, plaintext: 0 };
+  return { enabled: dataMode() === 'on', ...(await countEncryption(getDb())) };
+}
+
+async function createSchema(): Promise<void> {
   // Auth tables
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS users (
       id VARCHAR(191) PRIMARY KEY,
       username VARCHAR(191) UNIQUE NOT NULL,
@@ -161,7 +246,7 @@ export async function initializeDatabase() {
       created_at DATETIME DEFAULT NOW()
     )
   `);
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS sessions (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL,
@@ -173,7 +258,7 @@ export async function initializeDatabase() {
   // stored — the raw value is shown to the user once at creation and can't be
   // recovered from the database. Timestamps are epoch-millis BIGINTs so expiry
   // checks never depend on the DB server's timezone.
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS api_tokens (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL,
@@ -192,7 +277,7 @@ export async function initializeDatabase() {
   await addColumnIfMissing('api_tokens', 'kind', "VARCHAR(8) NOT NULL DEFAULT 'api'");
 
   // Data tables
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS classes (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -215,7 +300,7 @@ export async function initializeDatabase() {
       is_ap TINYINT(1) NOT NULL DEFAULT 0
     )
   `);
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS homework (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -237,7 +322,7 @@ export async function initializeDatabase() {
       teacher_note TEXT
     )
   `);
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS exams (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -251,7 +336,7 @@ export async function initializeDatabase() {
       weight_percent DECIMAL(10,4)
     )
   `);
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS tasks (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -267,7 +352,7 @@ export async function initializeDatabase() {
       due_timing VARCHAR(50)
     )
   `);
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS disruptions (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -281,7 +366,7 @@ export async function initializeDatabase() {
   `);
 
   // Settings — composite PK (user_id, key)
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS settings (
       user_id VARCHAR(191) NOT NULL DEFAULT '',
       \`key\` VARCHAR(191) NOT NULL,
@@ -314,7 +399,7 @@ export async function initializeDatabase() {
   await addColumnIfMissing('exams', 'weight_percent', 'DECIMAL(10,4)');
 
   // grade_history
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS grade_history (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -331,7 +416,7 @@ export async function initializeDatabase() {
   // disappears from a sync (school-year rollover, dropped class), so past
   // years stay available for reference after the live class row is removed.
   // Purely additive: nothing the installed iOS app reads is changed.
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS archived_classes (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -345,12 +430,12 @@ export async function initializeDatabase() {
       archived_at DATETIME DEFAULT NOW()
     )
   `);
-  await createIndexIfMissing('idx_archived_classes_user', 'archived_classes', `user_id, school_year`);
+  await createIndexIfMissing('idx_archived_classes_user', 'archived_classes', `user_id`);
 
   // grade_sandbox — a student's pretend ("what if I'd scored…") grades for one
   // class: { "<assignment sourceId or id>": percent }. Never touches the real
   // homework rows or PowerSchool data; one row per (user, class).
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS grade_sandbox (
       user_id VARCHAR(191) NOT NULL,
       class_id VARCHAR(191) NOT NULL,
@@ -361,7 +446,7 @@ export async function initializeDatabase() {
   `);
 
   // sync_log
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS sync_log (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -379,7 +464,7 @@ export async function initializeDatabase() {
   await createIndexIfMissing('idx_sync_log_class', 'sync_log', `user_id, class_id, occurred_at`);
 
   // powerschool_sync_status
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS powerschool_sync_status (
       user_id VARCHAR(191) PRIMARY KEY,
       sync_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -393,7 +478,7 @@ export async function initializeDatabase() {
   `);
 
   // powerschool_sync_lock
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS powerschool_sync_lock (
       user_id VARCHAR(191) PRIMARY KEY,
       sync_id VARCHAR(191) NOT NULL,
@@ -411,7 +496,7 @@ export async function initializeDatabase() {
   // syncHomeworkFromSource merge logic, which is exactly the
   // delicate/battle-tested code the "make sure PowerSchool sync is right"
   // ask was about not risking a regression in.
-  await execute(`
+  await rawExecute(`
     CREATE TABLE IF NOT EXISTS school_accounts (
       id VARCHAR(191) PRIMARY KEY,
       user_id VARCHAR(191) NOT NULL DEFAULT (''),
@@ -429,6 +514,9 @@ export async function initializeDatabase() {
   // Only meaningful once a user has 1+ school_accounts rows; otherwise every
   // class is NULL and the UI never shows school grouping at all.
   await addColumnIfMissing('classes', 'school_name', 'TEXT');
+
+  // With encryption on, `username` holds a lookup token and the name itself lives here.
+  await addColumnIfMissing('users', 'username_enc', 'MEDIUMTEXT');
 
   // Admin support
   await addColumnIfMissing('users', 'role', "VARCHAR(20) NOT NULL DEFAULT 'user'");
@@ -457,7 +545,7 @@ export async function initializeDatabase() {
 
   // Settings table: migrate PK from single-column (key) to composite (user_id, key).
   // In MySQL we check if the PK already covers both columns.
-  const pkRows = await query<RowDataPacket>(
+  const pkRows = await rawQuery<RowDataPacket>(
     `SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'settings'
        AND CONSTRAINT_NAME = 'PRIMARY' AND COLUMN_NAME = 'user_id'`,
@@ -465,8 +553,8 @@ export async function initializeDatabase() {
   if (pkRows.length === 0) {
     // Old schema: single-column PK on `key`. Add user_id and rebuild the PK.
     await addColumnIfMissing('settings', 'user_id', "VARCHAR(191) NOT NULL DEFAULT ''");
-    await execute(`ALTER TABLE settings DROP PRIMARY KEY`);
-    await execute(`ALTER TABLE settings ADD PRIMARY KEY (user_id, \`key\`)`);
+    await rawExecute(`ALTER TABLE settings DROP PRIMARY KEY`);
+    await rawExecute(`ALTER TABLE settings ADD PRIMARY KEY (user_id, \`key\`)`);
   }
 
   await backfillSyncLogTimezone();
@@ -479,7 +567,7 @@ export async function initializeDatabase() {
 // even across concurrent cold starts (INSERT IGNORE claims it atomically).
 async function backfillSyncLogTimezone(): Promise<void> {
   const MARKER = 'sync_log_occurred_at_tz_v1';
-  await execute(`CREATE TABLE IF NOT EXISTS schema_migrations (
+  await rawExecute(`CREATE TABLE IF NOT EXISTS schema_migrations (
     name VARCHAR(191) PRIMARY KEY,
     applied_at DATETIME DEFAULT NOW()
   )`);
@@ -489,7 +577,7 @@ async function backfillSyncLogTimezone(): Promise<void> {
   );
   if (claim.affectedRows === 0) return; // already applied (or being applied)
   try {
-    const [off] = await query<RowDataPacket>(
+    const [off] = await rawQuery<RowDataPacket>(
       `SELECT TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS offset_min`,
     );
     const dbOffsetMin = Math.round(Number(off.offset_min) / 15) * 15;
@@ -499,7 +587,7 @@ async function backfillSyncLogTimezone(): Promise<void> {
       // Only rows written before the app-clock fix shipped (0c3fd36, pushed
       // 2026-11-20 ~05:32 UTC; cutoff padded for deploy time). Old rows are
       // stored on the DB's wall clock, so express the cutoff on that basis.
-      await execute(
+      await rawExecute(
         `UPDATE sync_log SET occurred_at = occurred_at + INTERVAL ? MINUTE
          WHERE occurred_at < TIMESTAMP('2026-11-20 05:35:00') + INTERVAL ? MINUTE`,
         [shiftMin, dbOffsetMin],
@@ -508,7 +596,7 @@ async function backfillSyncLogTimezone(): Promise<void> {
     console.info('[db] sync_log timezone backfill applied', { dbOffsetMin, serverOffsetMin, shiftMin });
   } catch (err) {
     // Release the claim so the next init retries instead of silently skipping.
-    await execute(`DELETE FROM schema_migrations WHERE name = ?`, [MARKER]).catch(() => {});
+    await rawExecute(`DELETE FROM schema_migrations WHERE name = ?`, [MARKER]).catch(() => {});
     throw err;
   }
 }
@@ -658,41 +746,72 @@ export interface DbUser {
   role: string;
 }
 
+/** [username column, username_enc column] for a new row. */
+function storedUsername(id: string, username: string): [string, string | null] {
+  const name = username.toLowerCase();
+  if (dataMode() !== 'on') return [name, null];
+  return [usernameToken(name), seal(name, 'users', 'username', id) as string];
+}
+
+function readUsername(row: { id: string; username: string; username_enc?: string | null }): string {
+  return row.username_enc ? unseal(row.username_enc, 'users', 'username', row.id) : row.username;
+}
+
+function dbToUser(row: RowDataPacket): DbUser {
+  return {
+    id: row.id,
+    username: readUsername(row as unknown as { id: string; username: string; username_enc?: string | null }),
+    passwordHash: row.password_hash,
+    role: row.role || 'user',
+  };
+}
+
 export async function createUser(id: string, username: string, passwordHash: string): Promise<void> {
+  await ensureReady();
+  const [stored, sealed] = storedUsername(id, username);
+  if (sealed === null) {
+    await execute(`INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`, [id, stored, passwordHash]);
+    return;
+  }
   await execute(
-    `INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
-    [id, username.toLowerCase(), passwordHash],
+    `INSERT INTO users (id, username, username_enc, password_hash, role) VALUES (?, ?, ?, ?, 'user')`,
+    [id, stored, sealed, passwordHash],
   );
 }
 
 /** Upsert the admin account. Takes a pre-hashed password to avoid circular imports with auth.ts. */
 export async function createOrUpdateAdminUser(username: string, passwordHash: string): Promise<void> {
+  const existing = await getUserByUsername(username);
+  if (existing) {
+    await execute(`UPDATE users SET password_hash = ?, role = 'admin' WHERE id = ?`, [passwordHash, existing.id]);
+    return;
+  }
   const id = uuid();
+  const [stored, sealed] = storedUsername(id, username);
   await execute(
-    `INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, ?, 'admin')
+    `INSERT INTO users (id, username, username_enc, password_hash, role) VALUES (?, ?, ?, ?, 'admin')
      ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), role = 'admin'`,
-    [id, username.toLowerCase(), passwordHash],
+    [id, stored, sealed, passwordHash],
   );
 }
 
+// SELECT * here on purpose: the page layout looks the user up before anything
+// has necessarily run the schema upgrade, so `username_enc` may not exist yet.
 export async function getUserByUsername(username: string): Promise<DbUser | null> {
-  const rows = await query<RowDataPacket>(
-    `SELECT id, username, password_hash, role FROM users WHERE username = ?`,
-    [username.toLowerCase()],
-  );
-  if (rows.length === 0) return null;
-  const row = rows[0];
-  return { id: row.id, username: row.username, passwordHash: row.password_hash, role: row.role || 'user' };
+  await ensureReady();
+  const name = username.toLowerCase();
+  const rows = dataMode() === 'off'
+    ? await query<RowDataPacket>(`SELECT * FROM users WHERE username = ?`, [name])
+    : await query<RowDataPacket>(
+        `SELECT * FROM users WHERE username = ? OR (username = ? AND username_enc IS NULL)`,
+        [usernameToken(name), name],
+      );
+  return rows.length > 0 ? dbToUser(rows[0]) : null;
 }
 
 export async function getUserByIdWithHash(id: string): Promise<DbUser | null> {
-  const rows = await query<RowDataPacket>(
-    `SELECT id, username, password_hash, role FROM users WHERE id = ?`,
-    [id],
-  );
-  if (rows.length === 0) return null;
-  const row = rows[0];
-  return { id: row.id, username: row.username, passwordHash: row.password_hash, role: row.role || 'user' };
+  const rows = await query<RowDataPacket>(`SELECT * FROM users WHERE id = ?`, [id]);
+  return rows.length > 0 ? dbToUser(rows[0]) : null;
 }
 
 export async function updateUserPassword(userId: string, newPasswordHash: string): Promise<void> {
@@ -700,13 +819,8 @@ export async function updateUserPassword(userId: string, newPasswordHash: string
 }
 
 export async function getUserById(id: string): Promise<{ id: string; username: string; role: string } | null> {
-  const rows = await query<RowDataPacket>(
-    `SELECT id, username, role FROM users WHERE id = ?`,
-    [id],
-  );
-  if (rows.length === 0) return null;
-  const row = rows[0];
-  return { id: row.id, username: row.username, role: row.role || 'user' };
+  const user = await getUserByIdWithHash(id);
+  return user ? { id: user.id, username: user.username, role: user.role } : null;
 }
 
 export interface SystemStats {
@@ -746,10 +860,10 @@ export async function getSystemStats(): Promise<SystemStats> {
        GROUP BY month ORDER BY month DESC LIMIT 12`,
     ),
     query<RowDataPacket>(
-      `SELECT u.username, u.created_at, MAX(s.created_at) AS last_active
+      `SELECT u.id, u.username, u.username_enc, u.created_at, MAX(s.created_at) AS last_active
        FROM users u LEFT JOIN sessions s ON s.user_id = u.id
        WHERE u.role != 'admin'
-       GROUP BY u.username, u.created_at ORDER BY u.created_at DESC`,
+       GROUP BY u.id, u.username, u.username_enc, u.created_at ORDER BY u.created_at DESC`,
     ),
   ]);
 
@@ -763,7 +877,7 @@ export async function getSystemStats(): Promise<SystemStats> {
     totalTasks: Number(tasks[0].count),
     registrationsByMonth: regByMonth.map((r) => ({ month: r.month as string, count: Number(r.count) })),
     userList: userList.map((r) => ({
-      username: r.username as string,
+      username: readUsername(r as unknown as { id: string; username: string; username_enc?: string | null }),
       registeredAt: r.created_at instanceof Date ? (r.created_at as Date).toISOString() : (r.created_at as string),
       lastActiveAt: r.last_active
         ? (r.last_active instanceof Date ? (r.last_active as Date).toISOString() : String(r.last_active))
@@ -885,10 +999,11 @@ export async function createApiToken(t: {
   id: string; userId: string; name: string; tokenHash: string; hint: string;
   scope: 'read' | 'write'; kind: 'api' | 'mcp'; createdAt: number; expiresAt: number;
 }): Promise<void> {
+  await ensureReady();
   await execute(
     `INSERT INTO api_tokens (id, user_id, name, token_hash, token_hint, scope, kind, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [t.id, t.userId, t.name, t.tokenHash, t.hint, t.scope, t.kind, t.createdAt, t.expiresAt],
+    [t.id, t.userId, seal(t.name, 'api_tokens', 'name', t.userId), t.tokenHash, t.hint, t.scope, t.kind, t.createdAt, t.expiresAt],
   );
 }
 
@@ -925,7 +1040,7 @@ export async function listApiTokens(userId: string): Promise<ApiTokenRecord[]> {
   );
   return rows.map((r) => ({
     id: r.id as string,
-    name: r.name as string,
+    name: unseal(r.name as string, 'api_tokens', 'name', userId),
     hint: r.token_hint as string,
     scope: r.scope === 'write' ? 'write' : 'read',
     kind: r.kind === 'mcp' ? 'mcp' : 'api',
@@ -955,10 +1070,16 @@ export async function getClasses(userId: string): Promise<SchoolClass[]> {
   // have never been reordered (sort_order IS NULL) sort last by that
   // first clause and fall back to the original period/name ordering.
   const rows = await query<RowDataPacket>(
-    `SELECT * FROM classes WHERE user_id = ? ORDER BY (sort_order IS NULL), sort_order, period, name`,
+    `SELECT * FROM classes WHERE user_id = ?`,
     [userId],
   );
-  return rows.map((r) => dbToClass(r as Record<string, unknown>));
+  // Sorted here: period and name are encrypted, so SQL can't order by them.
+  return rows
+    .map((r) => dbToClass(openRow('classes', r as Record<string, unknown>, userId)))
+    .sort((a, b) =>
+      (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER)
+      || a.period - b.period
+      || compareText(a.name, b.name));
 }
 
 /** Persists the user's drag-to-reorder result on the Classes page — orderedIds must be that user's full class list. */
@@ -977,28 +1098,32 @@ export async function getClassById(id: string, userId: string): Promise<SchoolCl
     `SELECT * FROM classes WHERE id = ? AND user_id = ?`,
     [id, userId],
   );
-  return rows.length > 0 ? dbToClass(rows[0] as Record<string, unknown>) : null;
+  return rows.length > 0 ? dbToClass(openRow('classes', rows[0] as Record<string, unknown>, userId)) : null;
 }
 
 export async function addClass(c: SchoolClass, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('classes', userId);
   await execute(
     `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      c.id, userId, c.name, c.teacher, c.room, c.color, c.period,
-      c.startTime, c.endTime, JSON.stringify(c.days),
-      c.dayTimes ? JSON.stringify(c.dayTimes) : null,
-      c.semester, c.source ?? null, c.sourceId ?? null,
-      c.grade ?? null, c.gradePercent ?? null,
-      c.categoryWeights ? JSON.stringify(c.categoryWeights) : null,
+      c.id, userId, s('name', c.name), s('teacher', c.teacher), s('room', c.room), c.color, s('period', c.period),
+      s('start_time', c.startTime), s('end_time', c.endTime), s('days', JSON.stringify(c.days)),
+      s('day_times', c.dayTimes ? JSON.stringify(c.dayTimes) : null),
+      s('semester', c.semester), c.source ?? null, s('source_id', c.sourceId),
+      s('grade', c.grade), s('grade_percent', c.gradePercent),
+      s('category_weights', c.categoryWeights ? JSON.stringify(c.categoryWeights) : null),
       c.weightSource ?? null,
       c.isAp ?? detectApFromName(c.name) ? 1 : 0,
-      c.schoolName ?? null,
+      s('school_name', c.schoolName),
     ],
   );
 }
 
 export async function updateClass(c: SchoolClass, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('classes', userId);
   if (c.dayTimes === undefined) {
     await execute(
       `UPDATE classes SET
@@ -1008,12 +1133,12 @@ export async function updateClass(c: SchoolClass, userId: string): Promise<void>
          grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?, school_name = ?
        WHERE id = ? AND user_id = ?`,
       [
-        c.name, c.teacher, c.room, c.color, c.period,
-        c.startTime, c.endTime, JSON.stringify(c.days),
-        c.semester, c.source ?? null, c.sourceId ?? null, c.grade ?? null,
-        c.gradePercent ?? null,
-        c.categoryWeights ? JSON.stringify(c.categoryWeights) : null,
-        c.weightSource ?? null, c.isAp ?? false ? 1 : 0, c.schoolName ?? null,
+        s('name', c.name), s('teacher', c.teacher), s('room', c.room), c.color, s('period', c.period),
+        s('start_time', c.startTime), s('end_time', c.endTime), s('days', JSON.stringify(c.days)),
+        s('semester', c.semester), c.source ?? null, s('source_id', c.sourceId), s('grade', c.grade),
+        s('grade_percent', c.gradePercent),
+        s('category_weights', c.categoryWeights ? JSON.stringify(c.categoryWeights) : null),
+        c.weightSource ?? null, c.isAp ?? false ? 1 : 0, s('school_name', c.schoolName),
         c.id, userId,
       ],
     );
@@ -1026,13 +1151,13 @@ export async function updateClass(c: SchoolClass, userId: string): Promise<void>
          grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?, school_name = ?
        WHERE id = ? AND user_id = ?`,
       [
-        c.name, c.teacher, c.room, c.color, c.period,
-        c.startTime, c.endTime, JSON.stringify(c.days),
-        c.dayTimes ? JSON.stringify(c.dayTimes) : null,
-        c.semester, c.source ?? null, c.sourceId ?? null, c.grade ?? null,
-        c.gradePercent ?? null,
-        c.categoryWeights ? JSON.stringify(c.categoryWeights) : null,
-        c.weightSource ?? null, c.isAp ?? false ? 1 : 0, c.schoolName ?? null,
+        s('name', c.name), s('teacher', c.teacher), s('room', c.room), c.color, s('period', c.period),
+        s('start_time', c.startTime), s('end_time', c.endTime), s('days', JSON.stringify(c.days)),
+        s('day_times', c.dayTimes ? JSON.stringify(c.dayTimes) : null),
+        s('semester', c.semester), c.source ?? null, s('source_id', c.sourceId), s('grade', c.grade),
+        s('grade_percent', c.gradePercent),
+        s('category_weights', c.categoryWeights ? JSON.stringify(c.categoryWeights) : null),
+        c.weightSource ?? null, c.isAp ?? false ? 1 : 0, s('school_name', c.schoolName),
         c.id, userId,
       ],
     );
@@ -1048,29 +1173,35 @@ export async function deleteClass(id: string, userId: string): Promise<void> {
 
 export async function getHomework(userId: string): Promise<Homework[]> {
   const rows = await query<RowDataPacket>(
-    `SELECT * FROM homework WHERE user_id = ? ORDER BY due_date, title`,
+    `SELECT * FROM homework WHERE user_id = ?`,
     [userId],
   );
-  return rows.map((r) => dbToHomework(r as Record<string, unknown>));
+  return rows
+    .map((r) => dbToHomework(openRow('homework', r as Record<string, unknown>, userId)))
+    .sort((a, b) => compareText(a.dueDate, b.dueDate) || compareText(a.title, b.title));
 }
 
 export async function addHomework(h: Homework, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('homework', userId);
   await execute(
     `INSERT INTO homework (id, user_id, class_id, title, description, due_date, completed, stage_id, stages, due_timing, priority, source, source_id, score, category, flags, teacher_note, score_percent)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      h.id, userId, h.classId, h.title, h.description, h.dueDate,
+      h.id, userId, h.classId, s('title', h.title), s('description', h.description), s('due_date', h.dueDate),
       h.completed ? 1 : 0, h.stageId ?? null,
-      h.stages?.length ? JSON.stringify(h.stages) : null,
+      s('stages', h.stages?.length ? JSON.stringify(h.stages) : null),
       h.dueTiming ?? null,
-      h.priority, h.source, h.sourceId ?? null,
-      h.score ?? null, h.category ?? null, h.flags ?? null,
-      h.teacherNote ?? null, h.scorePercent ?? null,
+      h.priority, h.source, s('source_id', h.sourceId),
+      s('score', h.score), s('category', h.category), s('flags', h.flags),
+      s('teacher_note', h.teacherNote), s('score_percent', h.scorePercent),
     ],
   );
 }
 
 export async function updateHomework(h: Homework, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('homework', userId);
   await execute(
     `UPDATE homework SET
        class_id = ?, title = ?, description = ?, due_date = ?,
@@ -1081,13 +1212,13 @@ export async function updateHomework(h: Homework, userId: string): Promise<void>
        score_percent = ?
      WHERE id = ? AND user_id = ?`,
     [
-      h.classId, h.title, h.description, h.dueDate,
+      h.classId, s('title', h.title), s('description', h.description), s('due_date', h.dueDate),
       h.completed ? 1 : 0, h.stageId ?? null,
-      h.stages?.length ? JSON.stringify(h.stages) : null,
+      s('stages', h.stages?.length ? JSON.stringify(h.stages) : null),
       h.dueTiming ?? null, h.priority,
-      h.source, h.sourceId ?? null, h.score ?? null,
-      h.category ?? null, h.flags ?? null, h.teacherNote ?? null,
-      h.scorePercent ?? null,
+      h.source, s('source_id', h.sourceId), s('score', h.score),
+      s('category', h.category), s('flags', h.flags), s('teacher_note', h.teacherNote),
+      s('score_percent', h.scorePercent),
       h.id, userId,
     ],
   );
@@ -1108,28 +1239,34 @@ export async function deleteHomeworkBatch(ids: string[], userId: string): Promis
 
 export async function getExams(userId: string): Promise<Exam[]> {
   const rows = await query<RowDataPacket>(
-    `SELECT * FROM exams WHERE user_id = ? ORDER BY date, start_time`,
+    `SELECT * FROM exams WHERE user_id = ?`,
     [userId],
   );
-  return rows.map((r) => dbToExam(r as Record<string, unknown>));
+  return rows
+    .map((r) => dbToExam(openRow('exams', r as Record<string, unknown>, userId)))
+    .sort((a, b) => compareText(a.date, b.date) || compareText(a.startTime, b.startTime));
 }
 
 export async function addExam(e: Exam, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('exams', userId);
   await execute(
     `INSERT INTO exams (id, user_id, class_id, title, date, start_time, end_time, location, notes, weight_percent)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [e.id, userId, e.classId, e.title, e.date, e.startTime, e.endTime, e.location, e.notes, e.weightPercent ?? null],
+    [e.id, userId, e.classId, s('title', e.title), s('date', e.date), s('start_time', e.startTime), s('end_time', e.endTime), s('location', e.location), s('notes', e.notes), s('weight_percent', e.weightPercent)],
   );
 }
 
 export async function updateExam(e: Exam, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('exams', userId);
   await execute(
     `UPDATE exams SET
        class_id = ?, title = ?, date = ?,
        start_time = ?, end_time = ?,
        location = ?, notes = ?, weight_percent = ?
      WHERE id = ? AND user_id = ?`,
-    [e.classId, e.title, e.date, e.startTime, e.endTime, e.location, e.notes, e.weightPercent ?? null, e.id, userId],
+    [e.classId, s('title', e.title), s('date', e.date), s('start_time', e.startTime), s('end_time', e.endTime), s('location', e.location), s('notes', e.notes), s('weight_percent', e.weightPercent), e.id, userId],
   );
 }
 
@@ -1141,26 +1278,32 @@ export async function deleteExam(id: string, userId: string): Promise<void> {
 
 export async function getTasks(userId: string): Promise<Task[]> {
   const rows = await query<RowDataPacket>(
-    `SELECT * FROM tasks WHERE user_id = ? ORDER BY due_date, title`,
+    `SELECT * FROM tasks WHERE user_id = ?`,
     [userId],
   );
-  return rows.map((r) => dbToTask(r as Record<string, unknown>));
+  return rows
+    .map((r) => dbToTask(openRow('tasks', r as Record<string, unknown>, userId)))
+    .sort((a, b) => compareText(a.dueDate, b.dueDate) || compareText(a.title, b.title));
 }
 
 export async function addTask(t: Task, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('tasks', userId);
   await execute(
     `INSERT INTO tasks (id, user_id, title, description, due_date, completed, stage_id, stages, due_timing, priority, category, class_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      t.id, userId, t.title, t.description, t.dueDate,
+      t.id, userId, s('title', t.title), s('description', t.description), s('due_date', t.dueDate),
       t.completed ? 1 : 0, t.stageId ?? null,
-      t.stages?.length ? JSON.stringify(t.stages) : null,
-      t.dueTiming ?? null, t.priority, t.category, t.classId ?? null,
+      s('stages', t.stages?.length ? JSON.stringify(t.stages) : null),
+      t.dueTiming ?? null, t.priority, s('category', t.category), t.classId ?? null,
     ],
   );
 }
 
 export async function updateTask(t: Task, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('tasks', userId);
   await execute(
     `UPDATE tasks SET
        title = ?, description = ?, due_date = ?,
@@ -1169,11 +1312,11 @@ export async function updateTask(t: Task, userId: string): Promise<void> {
        priority = ?, category = ?, class_id = ?
      WHERE id = ? AND user_id = ?`,
     [
-      t.title, t.description, t.dueDate,
+      s('title', t.title), s('description', t.description), s('due_date', t.dueDate),
       t.completed ? 1 : 0, t.stageId ?? null,
-      t.stages?.length ? JSON.stringify(t.stages) : null,
+      s('stages', t.stages?.length ? JSON.stringify(t.stages) : null),
       t.dueTiming ?? null,
-      t.priority, t.category, t.classId ?? null,
+      t.priority, s('category', t.category), t.classId ?? null,
       t.id, userId,
     ],
   );
@@ -1194,27 +1337,33 @@ export async function deleteTasksBatch(ids: string[], userId: string): Promise<n
 
 export async function getDisruptions(userId: string): Promise<ScheduleDisruption[]> {
   const rows = await query<RowDataPacket>(
-    `SELECT * FROM disruptions WHERE user_id = ? ORDER BY date`,
+    `SELECT * FROM disruptions WHERE user_id = ?`,
     [userId],
   );
-  return rows.map((r) => dbToDisruption(r as Record<string, unknown>));
+  return rows
+    .map((r) => dbToDisruption(openRow('disruptions', r as Record<string, unknown>, userId)))
+    .sort((a, b) => compareText(a.date, b.date));
 }
 
 export async function addDisruption(d: ScheduleDisruption, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('disruptions', userId);
   await execute(
     `INSERT INTO disruptions (id, user_id, date, end_date, type, label, period_overrides, source_day_of_week)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [d.id, userId, d.date, d.endDate || d.date, d.type, d.label, JSON.stringify(d.periodOverrides), d.sourceDayOfWeek ?? null],
+    [d.id, userId, s('date', d.date), s('end_date', d.endDate || d.date), d.type, s('label', d.label), s('period_overrides', JSON.stringify(d.periodOverrides)), s('source_day_of_week', d.sourceDayOfWeek)],
   );
 }
 
 export async function updateDisruption(d: ScheduleDisruption, userId: string): Promise<void> {
+  await ensureReady();
+  const s = sealer('disruptions', userId);
   await execute(
     `UPDATE disruptions SET
        date = ?, end_date = ?, type = ?, label = ?,
        period_overrides = ?, source_day_of_week = ?
      WHERE id = ? AND user_id = ?`,
-    [d.date, d.endDate || d.date, d.type, d.label, JSON.stringify(d.periodOverrides), d.sourceDayOfWeek ?? null, d.id, userId],
+    [s('date', d.date), s('end_date', d.endDate || d.date), d.type, s('label', d.label), s('period_overrides', JSON.stringify(d.periodOverrides)), s('source_day_of_week', d.sourceDayOfWeek), d.id, userId],
   );
 }
 
@@ -1240,7 +1389,7 @@ export async function getSettings(userId: string): Promise<Partial<AppSettings>>
   for (const row of rows) {
     const key = row.key as string;
     if (CREDENTIAL_SETTING_KEYS.has(key)) continue;
-    const value = row.value as string;
+    const value = unseal(row.value as string, 'settings', 'value', userId);
     if (key === 'lunchTimes' && value) {
       try { settings[key] = JSON.parse(value); } catch { settings[key] = value; }
     } else {
@@ -1251,20 +1400,22 @@ export async function getSettings(userId: string): Promise<Partial<AppSettings>>
 }
 
 export async function setSetting(key: string, value: string, userId: string): Promise<void> {
+  await ensureReady();
   await execute(
     `INSERT INTO settings (user_id, \`key\`, value) VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE value = VALUES(value)`,
-    [userId, key, value],
+    [userId, key, seal(value, 'settings', 'value', userId)],
   );
 }
 
 export async function setSettingsBatch(entries: [string, string][], userId: string): Promise<void> {
+  await ensureReady();
   if (entries.length === 0) return;
   await runBatchedWrites(
     entries.map(([key, value]) => ({
       sql: `INSERT INTO settings (user_id, \`key\`, value) VALUES (?, ?, ?)
             ON DUPLICATE KEY UPDATE value = VALUES(value)`,
-      params: [userId, key, value],
+      params: [userId, key, seal(value, 'settings', 'value', userId)],
     })),
   );
 }
@@ -1289,7 +1440,7 @@ export async function getUsersWithAutoSyncEnabled(): Promise<string[]> {
   let malformedRows = 0;
   for (const row of prefs) {
     try {
-      const parsed = JSON.parse((row.value as string) || '{}') as { enabled?: unknown };
+      const parsed = JSON.parse(unseal(row.value as string, 'settings', 'value', row.user_id as string) || '{}') as { enabled?: unknown };
       if (!parsed.enabled) optedOut.add(row.user_id as string);
     } catch {
       malformedRows++; // malformed value — treat as no explicit choice (stays enabled)
@@ -1427,16 +1578,17 @@ export async function getPowerSchoolCredentials(userId: string): Promise<PowerSc
   let password = '';
   for (const row of rows) {
     const key = row.key as string;
-    const value = (row.value as string) ?? '';
+    const value = unseal((row.value as string) ?? '', 'settings', 'value', userId);
     if (key === 'powerschoolUrl') url = value;
     else if (key === 'powerschoolUsername') {
       const d = decryptField(value);
-      username = d.value;
+      // An out-of-date sync runner can re-wrap an already encrypted value; peel that too.
+      username = looksEncrypted(d.value) ? unseal(d.value, 'settings', 'value', userId) : d.value;
       if (d.wasPlaintext && username) {
         // Best-effort upgrade of a legacy plaintext row; never fail a read over it.
         execute(
           `UPDATE settings SET value = ? WHERE user_id = ? AND \`key\` = 'powerschoolUsername'`,
-          [encryptField(username), userId],
+          [seal(encryptField(username), 'settings', 'value', userId), userId],
         ).catch(() => {});
       }
     }
@@ -1458,12 +1610,14 @@ export async function setPowerSchoolCredentials(
   username: string,
   password: string,
 ): Promise<void> {
+  await ensureReady();
+  const s = (v: string) => seal(v, 'settings', 'value', userId);
   const upsertSql = `INSERT INTO settings (user_id, \`key\`, value) VALUES (?, ?, ?)
                      ON DUPLICATE KEY UPDATE value = VALUES(value)`;
   await runBatchedWrites([
-    { sql: upsertSql, params: [userId, 'powerschoolUrl', url] },
-    { sql: upsertSql, params: [userId, 'powerschoolUsername', encryptField(username)] },
-    { sql: upsertSql, params: [userId, 'powerschoolPassword', encryptCredential(password)] },
+    { sql: upsertSql, params: [userId, 'powerschoolUrl', s(url)] },
+    { sql: upsertSql, params: [userId, 'powerschoolUsername', s(encryptField(username))] },
+    { sql: upsertSql, params: [userId, 'powerschoolPassword', s(encryptCredential(password))] },
   ]);
 }
 
@@ -1492,7 +1646,7 @@ export async function getSchoolAccounts(userId: string): Promise<SchoolAccount[]
     `SELECT * FROM school_accounts WHERE user_id = ? ORDER BY created_at ASC`,
     [userId],
   );
-  return rows.map((r) => ({
+  return rows.map((row) => openRow('school_accounts', row as Record<string, unknown>, userId)).map((r) => ({
     id: r.id as string,
     schoolName: (r.school_name as string) || '',
     url: (r.url as string) || '',
@@ -1512,10 +1666,12 @@ export async function addSchoolAccount(
   username: string,
   password: string,
 ): Promise<string> {
+  await ensureReady();
+  const s = sealer('school_accounts', userId);
   const id = uuid();
   await execute(
     `INSERT INTO school_accounts (id, user_id, school_name, url, username, password) VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, userId, schoolName, url, encryptField(username), encryptCredential(password)],
+    [id, userId, s('school_name', schoolName), s('url', url), s('username', encryptField(username)), s('password', encryptCredential(password))],
   );
   return id;
 }
@@ -1529,15 +1685,17 @@ export async function updateSchoolAccount(
   username: string,
   password: string,
 ): Promise<void> {
+  await ensureReady();
+  const s = sealer('school_accounts', userId);
   if (password) {
     await execute(
       `UPDATE school_accounts SET school_name = ?, url = ?, username = ?, password = ? WHERE id = ? AND user_id = ?`,
-      [schoolName, url, encryptField(username), encryptCredential(password), id, userId],
+      [s('school_name', schoolName), s('url', url), s('username', encryptField(username)), s('password', encryptCredential(password)), id, userId],
     );
   } else {
     await execute(
       `UPDATE school_accounts SET school_name = ?, url = ?, username = ? WHERE id = ? AND user_id = ?`,
-      [schoolName, url, encryptField(username), id, userId],
+      [s('school_name', schoolName), s('url', url), s('username', encryptField(username)), id, userId],
     );
   }
 }
@@ -1568,10 +1726,13 @@ export async function replaceSchoolAccountData(
   homework: Homework[],
 ): Promise<{ classCount: number; homeworkCount: number }> {
   const oldRows = await query<RowDataPacket>(
-    `SELECT id FROM classes WHERE user_id = ? AND school_name = ? AND source = 'powerschool'`,
-    [userId, schoolName],
+    `SELECT id, school_name FROM classes WHERE user_id = ? AND source = 'powerschool'`,
+    [userId],
   );
-  const oldIds = oldRows.map((r) => r.id as string);
+  // Matched here because school_name is encrypted. Case-insensitive, as the SQL comparison was.
+  const oldIds = oldRows
+    .filter((r) => compareText(unseal((r.school_name as string) ?? '', 'classes', 'school_name', userId), schoolName) === 0)
+    .map((r) => r.id as string);
   if (oldIds.length > 0) {
     const { clause, params } = inClause(oldIds);
     await execute(`DELETE FROM homework WHERE class_id ${clause} AND user_id = ?`, [...params, userId]);
@@ -1605,7 +1766,7 @@ export async function getGradeSandboxes(userId: string): Promise<Record<string, 
   );
   const out: Record<string, GradeSandboxOverrides> = {};
   for (const r of rows) {
-    const o = parseJson<GradeSandboxOverrides>(r.overrides);
+    const o = parseJson<GradeSandboxOverrides>(unseal(r.overrides, 'grade_sandbox', 'overrides', userId));
     if (o && Object.keys(o).length > 0) out[r.class_id as string] = o;
   }
   return out;
@@ -1622,7 +1783,7 @@ export async function setGradeSandbox(userId: string, classId: string, overrides
   await execute(
     `INSERT INTO grade_sandbox (user_id, class_id, overrides, updated_at) VALUES (?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE overrides = VALUES(overrides), updated_at = VALUES(updated_at)`,
-    [userId, classId, JSON.stringify(overrides), Date.now()],
+    [userId, classId, seal(JSON.stringify(overrides), 'grade_sandbox', 'overrides', userId), Date.now()],
   );
   return true;
 }
@@ -1651,7 +1812,7 @@ export async function getAccountDump(userId: string): Promise<AccountDump> {
   for (const r of settingRows) {
     const k = r.key as string;
     if (CREDENTIAL_SETTING_KEYS.has(k) || k === 'powerschoolUrl') continue;
-    if (r.value != null) settings[k] = r.value as string;
+    if (r.value != null) settings[k] = unseal(r.value as string, 'settings', 'value', userId);
   }
   const ps = await getPowerSchoolCredentials(userId);
   const [classes, homework, exams, tasks, disruptions, gradeHistory, archivedClasses, gradeSandbox, schools] = await Promise.all([
@@ -1689,6 +1850,17 @@ function toDate(iso: string | undefined): Date {
  * with rows that still exist.
  */
 export async function replaceAccountData(userId: string, dump: AccountDump, secrets: ImportSecrets = {}): Promise<void> {
+  await ensureReady();
+  const sc = sealer('classes', userId);
+  const sh = sealer('homework', userId);
+  const se = sealer('exams', userId);
+  const st = sealer('tasks', userId);
+  const sd = sealer('disruptions', userId);
+  const sg = sealer('grade_history', userId);
+  const sa = sealer('archived_classes', userId);
+  const sl = sealer('sync_log', userId);
+  const sv = (v: string) => seal(v, 'settings', 'value', userId);
+  const sx = sealer('school_accounts', userId);
   const connection = await getDb().getConnection();
   try {
     await connection.beginTransaction();
@@ -1710,13 +1882,13 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
         `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name, sort_order)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          classIds.get(c.id)!, userId, c.name, c.teacher ?? '', c.room ?? '', c.color ?? '', c.period ?? 0,
-          c.startTime ?? '', c.endTime ?? '', JSON.stringify(c.days ?? []),
-          c.dayTimes ? JSON.stringify(c.dayTimes) : null,
-          c.semester ?? '', c.source ?? null, c.sourceId ?? null,
-          c.grade ?? null, c.gradePercent ?? null,
-          c.categoryWeights ? JSON.stringify(c.categoryWeights) : null,
-          c.weightSource ?? null, c.isAp ? 1 : 0, c.schoolName ?? null, c.sortOrder ?? null,
+          classIds.get(c.id)!, userId, sc('name', c.name), sc('teacher', c.teacher ?? ''), sc('room', c.room ?? ''), c.color ?? '', sc('period', c.period ?? 0),
+          sc('start_time', c.startTime ?? ''), sc('end_time', c.endTime ?? ''), sc('days', JSON.stringify(c.days ?? [])),
+          sc('day_times', c.dayTimes ? JSON.stringify(c.dayTimes) : null),
+          sc('semester', c.semester ?? ''), c.source ?? null, sc('source_id', c.sourceId),
+          sc('grade', c.grade), sc('grade_percent', c.gradePercent),
+          sc('category_weights', c.categoryWeights ? JSON.stringify(c.categoryWeights) : null),
+          c.weightSource ?? null, c.isAp ? 1 : 0, sc('school_name', c.schoolName), c.sortOrder ?? null,
         ],
       );
     }
@@ -1725,10 +1897,10 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
         `INSERT INTO homework (id, user_id, class_id, title, description, due_date, completed, stage_id, stages, due_timing, priority, source, source_id, score, category, flags, teacher_note, score_percent)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          hwIds.get(h.id)!, userId, mapClass(h.classId) ?? '', h.title, h.description ?? '', h.dueDate ?? '',
-          h.completed ? 1 : 0, h.stageId ?? null, h.stages?.length ? JSON.stringify(h.stages) : null,
-          h.dueTiming ?? null, h.priority ?? 'medium', h.source ?? 'manual', h.sourceId ?? null,
-          h.score ?? null, h.category ?? null, h.flags ?? null, h.teacherNote ?? null, h.scorePercent ?? null,
+          hwIds.get(h.id)!, userId, mapClass(h.classId) ?? '', sh('title', h.title), sh('description', h.description ?? ''), sh('due_date', h.dueDate ?? ''),
+          h.completed ? 1 : 0, h.stageId ?? null, sh('stages', h.stages?.length ? JSON.stringify(h.stages) : null),
+          h.dueTiming ?? null, h.priority ?? 'medium', h.source ?? 'manual', sh('source_id', h.sourceId),
+          sh('score', h.score), sh('category', h.category), sh('flags', h.flags), sh('teacher_note', h.teacherNote), sh('score_percent', h.scorePercent),
         ],
       );
     }
@@ -1736,7 +1908,7 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
       await connection.execute(
         `INSERT INTO exams (id, user_id, class_id, title, date, start_time, end_time, location, notes, weight_percent)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [uuid(), userId, mapClass(e.classId) ?? '', e.title, e.date ?? '', e.startTime ?? '', e.endTime ?? '', e.location ?? '', e.notes ?? '', e.weightPercent ?? null],
+        [uuid(), userId, mapClass(e.classId) ?? '', se('title', e.title), se('date', e.date ?? ''), se('start_time', e.startTime ?? ''), se('end_time', e.endTime ?? ''), se('location', e.location ?? ''), se('notes', e.notes ?? ''), se('weight_percent', e.weightPercent)],
       );
     }
     for (const t of dump.tasks) {
@@ -1744,9 +1916,9 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
         `INSERT INTO tasks (id, user_id, title, description, due_date, completed, stage_id, stages, due_timing, priority, category, class_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          uuid(), userId, t.title, t.description ?? '', t.dueDate ?? '', t.completed ? 1 : 0, t.stageId ?? null,
-          t.stages?.length ? JSON.stringify(t.stages) : null, t.dueTiming ?? null, t.priority ?? 'medium',
-          t.category || 'General', mapClass(t.classId) ?? null,
+          uuid(), userId, st('title', t.title), st('description', t.description ?? ''), st('due_date', t.dueDate ?? ''), t.completed ? 1 : 0, t.stageId ?? null,
+          st('stages', t.stages?.length ? JSON.stringify(t.stages) : null), t.dueTiming ?? null, t.priority ?? 'medium',
+          st('category', t.category || 'General'), mapClass(t.classId) ?? null,
         ],
       );
     }
@@ -1754,7 +1926,7 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
       await connection.execute(
         `INSERT INTO disruptions (id, user_id, date, end_date, type, label, period_overrides, source_day_of_week)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [uuid(), userId, d.date, d.endDate || d.date, d.type, d.label ?? '', JSON.stringify(d.periodOverrides ?? []), d.sourceDayOfWeek ?? null],
+        [uuid(), userId, sd('date', d.date), sd('end_date', d.endDate || d.date), d.type, sd('label', d.label ?? ''), sd('period_overrides', JSON.stringify(d.periodOverrides ?? [])), sd('source_day_of_week', d.sourceDayOfWeek)],
       );
     }
     for (const g of dump.gradeHistory) {
@@ -1762,14 +1934,14 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
       if (!classId) continue;
       await connection.execute(
         `INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [uuid(), userId, classId, g.gradePercent ?? null, g.letter ?? null, g.semester ?? '', toDate(g.capturedAt)],
+        [uuid(), userId, classId, sg('grade_percent', g.gradePercent), sg('letter', g.letter), sg('semester', g.semester ?? ''), toDate(g.capturedAt)],
       );
     }
     for (const a of dump.archivedClasses) {
       await connection.execute(
         `INSERT INTO archived_classes (id, user_id, name, teacher, period, grade, grade_percent, is_ap, school_year, archived_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [uuid(), userId, a.name, a.teacher ?? '', a.period ?? 0, a.grade ?? null, a.gradePercent ?? null, a.isAp ? 1 : 0, a.schoolYear ?? '', toDate(a.archivedAt)],
+        [uuid(), userId, sa('name', a.name), sa('teacher', a.teacher ?? ''), sa('period', a.period ?? 0), sa('grade', a.grade), sa('grade_percent', a.gradePercent), a.isAp ? 1 : 0, sa('school_year', a.schoolYear ?? ''), toDate(a.archivedAt)],
       );
     }
     for (const e of dump.syncLog) {
@@ -1778,7 +1950,7 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
       await connection.execute(
         `INSERT INTO sync_log (id, user_id, sync_id, occurred_at, entity_type, entity_id, class_id, label, change_type, detail)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [uuid(), userId, e.syncId ?? '', toDate(e.occurredAt), e.entityType, entityId, mapClass(e.classId) ?? null, e.label ?? '', e.changeType, e.detail ?? ''],
+        [uuid(), userId, e.syncId ?? '', toDate(e.occurredAt), e.entityType, entityId, mapClass(e.classId) ?? null, sl('label', e.label ?? ''), e.changeType, sl('detail', e.detail ?? '')],
       );
     }
     // Pretend grades: keys are an assignment's sourceId (unchanged) or, when it has none, its id (remapped).
@@ -1789,7 +1961,7 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
       for (const [k, v] of Object.entries(overrides)) remapped[hwIds.get(k) ?? k] = v;
       await connection.execute(
         `INSERT INTO grade_sandbox (user_id, class_id, overrides, updated_at) VALUES (?, ?, ?, ?)`,
-        [userId, classId, JSON.stringify(remapped), Date.now()],
+        [userId, classId, seal(JSON.stringify(remapped), 'grade_sandbox', 'overrides', userId), Date.now()],
       );
     }
 
@@ -1797,21 +1969,21 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
                     ON DUPLICATE KEY UPDATE value = VALUES(value)`;
     for (const [k, v] of Object.entries(dump.settings)) {
       if (CREDENTIAL_SETTING_KEYS.has(k) || k === 'powerschoolUrl') continue;
-      await connection.execute(upsert, [userId, k, v]);
+      await connection.execute(upsert, [userId, k, sv(v)]);
     }
     if (dump.powerschool) {
-      await connection.execute(upsert, [userId, 'powerschoolUrl', dump.powerschool.url]);
-      await connection.execute(upsert, [userId, 'powerschoolUsername', encryptField(dump.powerschool.username)]);
+      await connection.execute(upsert, [userId, 'powerschoolUrl', sv(dump.powerschool.url)]);
+      await connection.execute(upsert, [userId, 'powerschoolUsername', sv(encryptField(dump.powerschool.username))]);
       // Without the password there is no usable login, so store none (sync stays unconfigured until it's re-entered).
       if (secrets.powerschoolPassword) {
-        await connection.execute(upsert, [userId, 'powerschoolPassword', encryptCredential(secrets.powerschoolPassword)]);
+        await connection.execute(upsert, [userId, 'powerschoolPassword', sv(encryptCredential(secrets.powerschoolPassword))]);
       }
     }
     for (const a of dump.otherSchools) {
       const pw = secrets.schoolPasswords?.[a.id];
       await connection.execute(
         `INSERT INTO school_accounts (id, user_id, school_name, url, username, password) VALUES (?, ?, ?, ?, ?, ?)`,
-        [uuid(), userId, a.schoolName, a.url, encryptField(a.username), pw ? encryptCredential(pw) : ''],
+        [uuid(), userId, sx('school_name', a.schoolName), sx('url', a.url), sx('username', encryptField(a.username)), sx('password', pw ? encryptCredential(pw) : '')],
       );
     }
     await connection.commit();
@@ -1835,7 +2007,7 @@ export async function getGradeHistory(userId: string, classId?: string): Promise
         `SELECT * FROM grade_history WHERE user_id = ? ORDER BY captured_at DESC`,
         [userId],
       );
-  return rows.map((r) => dbToGradeHistory(r as Record<string, unknown>));
+  return rows.map((r) => dbToGradeHistory(openRow('grade_history', r as Record<string, unknown>, userId)));
 }
 
 export async function addGradeHistoryEntry(
@@ -1845,10 +2017,11 @@ export async function addGradeHistoryEntry(
   letter: string | undefined,
   semester: string,
 ): Promise<void> {
+  await ensureReady();
   await execute(
     `INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [uuid(), userId, classId, gradePercent ?? null, letter ?? null, semester],
+    [uuid(), userId, classId, seal(gradePercent, 'grade_history', 'grade_percent', userId), seal(letter, 'grade_history', 'letter', userId), seal(semester, 'grade_history', 'semester', userId)],
   );
 }
 
@@ -1857,10 +2030,12 @@ export async function addGradeHistoryEntries(
   entries: { classId: string; gradePercent: number | undefined; letter: string | undefined; semester: string }[],
 ): Promise<void> {
   if (entries.length === 0) return;
+  await ensureReady();
+  const s = sealer('grade_history', userId);
   await runBatchedWrites(
     entries.map((e) => ({
       sql: `INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester) VALUES (?, ?, ?, ?, ?, ?)`,
-      params: [uuid(), userId, e.classId, e.gradePercent ?? null, e.letter ?? null, e.semester],
+      params: [uuid(), userId, e.classId, s('grade_percent', e.gradePercent), s('letter', e.letter), s('semester', e.semester)],
     })),
   );
 }
@@ -1879,7 +2054,7 @@ export async function getSyncLog(
         `SELECT * FROM sync_log WHERE user_id = ? ORDER BY occurred_at DESC LIMIT ?`,
         [userId, limit],
       );
-  return rows.map((r) => dbToSyncLogEntry(r as Record<string, unknown>));
+  return rows.map((r) => dbToSyncLogEntry(openRow('sync_log', r as Record<string, unknown>, userId)));
 }
 
 export async function addSyncLogEntries(
@@ -1892,11 +2067,13 @@ export async function addSyncLogEntries(
   // back as server-local time, shifting the sync log's timestamps. A JS Date
   // round-trips through the driver as the same instant (as lastSyncAt does).
   const occurredAt = new Date();
+  await ensureReady();
+  const s = sealer('sync_log', userId);
   await runBatchedWrites(
     entries.map((e) => ({
       sql: `INSERT INTO sync_log (id, user_id, sync_id, entity_type, entity_id, class_id, label, change_type, detail, occurred_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      params: [uuid(), userId, e.syncId, e.entityType, e.entityId, e.classId ?? null, e.label, e.changeType, e.detail, occurredAt],
+      params: [uuid(), userId, e.syncId, e.entityType, e.entityId, e.classId ?? null, s('label', e.label), e.changeType, s('detail', e.detail), occurredAt],
     })),
   );
 }
@@ -1942,7 +2119,7 @@ export async function getSyncStatus(userId: string): Promise<SyncStatusRow | nul
     [userId],
   );
   if (rows.length === 0) return null;
-  const row = rows[0];
+  const row = openRow('powerschool_sync_status', rows[0] as Record<string, unknown>, userId);
   return {
     syncId: (row.sync_id as string) || '',
     status: (row.status as SyncStatusRow['status']) || 'idle',
@@ -2017,6 +2194,8 @@ export async function setSyncStatus(
   userId: string,
   data: Partial<SyncStatusRow> & { syncId: string; status: SyncStatusRow['status'] },
 ): Promise<void> {
+  await ensureReady();
+  const s = sealer('powerschool_sync_status', userId);
   await execute(
     `INSERT INTO powerschool_sync_status (user_id, sync_id, status, started_at, finished_at, log, result, error)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -2027,9 +2206,9 @@ export async function setSyncStatus(
     [
       userId, data.syncId, data.status,
       toSqlDateTime(data.startedAt), toSqlDateTime(data.finishedAt),
-      data.log ? JSON.stringify(scrubSyncLog(data.log)) : null,
-      data.result ? JSON.stringify(data.result) : null,
-      data.error ?? null,
+      s('log', data.log ? JSON.stringify(scrubSyncLog(data.log)) : null),
+      s('result', data.result ? JSON.stringify(data.result) : null),
+      s('error', data.error),
     ],
   );
 }
@@ -2049,6 +2228,8 @@ async function buildArchiveWrites(
   userId: string,
 ): Promise<Array<{ sql: string; params: unknown[] }>> {
   if (classes.length === 0) return [];
+  await ensureReady();
+  const s = sealer('archived_classes', userId);
   const { clause, params } = inClause(classes.map((c) => c.id));
   const rows = await query<RowDataPacket>(
     `SELECT class_id, MAX(captured_at) AS last_at FROM grade_history
@@ -2063,8 +2244,8 @@ async function buildArchiveWrites(
             grade = VALUES(grade), grade_percent = VALUES(grade_percent), is_ap = VALUES(is_ap),
             school_year = VALUES(school_year)`,
     params: [
-      c.id, userId, c.name, c.teacher ?? '', c.period ?? 0, c.grade ?? null, c.gradePercent ?? null,
-      c.isAp ? 1 : 0, schoolYearOf(lastAt.get(c.id) ?? new Date()),
+      c.id, userId, s('name', c.name), s('teacher', c.teacher ?? ''), s('period', c.period ?? 0), s('grade', c.grade), s('grade_percent', c.gradePercent),
+      c.isAp ? 1 : 0, s('school_year', schoolYearOf(lastAt.get(c.id) ?? new Date())),
     ],
   }));
 }
@@ -2083,10 +2264,10 @@ export interface ArchivedClass {
 
 export async function getArchivedClasses(userId: string): Promise<ArchivedClass[]> {
   const rows = await query<RowDataPacket>(
-    `SELECT * FROM archived_classes WHERE user_id = ? ORDER BY school_year DESC, period`,
+    `SELECT * FROM archived_classes WHERE user_id = ?`,
     [userId],
   );
-  return rows.map((r) => ({
+  return rows.map((row) => openRow('archived_classes', row as Record<string, unknown>, userId)).map((r) => ({
     id: r.id as string,
     name: r.name as string,
     teacher: (r.teacher as string) || '',
@@ -2096,7 +2277,7 @@ export async function getArchivedClasses(userId: string): Promise<ArchivedClass[
     isAp: !!r.is_ap,
     schoolYear: r.school_year as string,
     archivedAt: r.archived_at instanceof Date ? (r.archived_at as Date).toISOString() : String(r.archived_at),
-  }));
+  })).sort((a, b) => compareText(b.schoolYear, a.schoolYear) || a.period - b.period);
 }
 
 export async function syncClassesFromSource(
@@ -2105,6 +2286,8 @@ export async function syncClassesFromSource(
   userId: string,
   syncId: string = '',
 ): Promise<{ added: number; updated: number; removed: number; idMap: Map<string, string>; logEntries: Omit<SyncLogEntry, 'id' | 'occurredAt'>[] }> {
+  await ensureReady();
+  const s = sealer('classes', userId);
   const logEntries: Omit<SyncLogEntry, 'id' | 'occurredAt'>[] = [];
   const writeQueries: Array<{ sql: string; params: unknown[] }> = [];
 
@@ -2112,7 +2295,7 @@ export async function syncClassesFromSource(
     `SELECT * FROM classes WHERE user_id = ?`,
     [userId],
   );
-  const all = allRows.map((r) => dbToClass(r as Record<string, unknown>));
+  const all = allRows.map((r) => dbToClass(openRow('classes', r as Record<string, unknown>, userId)));
 
   const fromSource = all.filter((c) => c.source === source);
   const bySourceId = new Map<string, SchoolClass>();
@@ -2187,12 +2370,12 @@ export async function syncClassesFromSource(
                   grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?
                 WHERE id = ? AND user_id = ?`,
           params: [
-            merged.name, merged.teacher, merged.room, merged.color, merged.period,
-            merged.startTime, merged.endTime, JSON.stringify(merged.days),
-            merged.dayTimes ? JSON.stringify(merged.dayTimes) : null,
-            merged.semester, merged.source ?? null, merged.sourceId ?? null, merged.grade ?? null,
-            merged.gradePercent ?? null,
-            merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null,
+            s('name', merged.name), s('teacher', merged.teacher), s('room', merged.room), merged.color, s('period', merged.period),
+            s('start_time', merged.startTime), s('end_time', merged.endTime), s('days', JSON.stringify(merged.days)),
+            s('day_times', merged.dayTimes ? JSON.stringify(merged.dayTimes) : null),
+            s('semester', merged.semester), merged.source ?? null, s('source_id', merged.sourceId), s('grade', merged.grade),
+            s('grade_percent', merged.gradePercent),
+            s('category_weights', merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null),
             merged.weightSource ?? null, merged.isAp ?? false ? 1 : 0,
             merged.id, userId,
           ],
@@ -2205,12 +2388,12 @@ export async function syncClassesFromSource(
           sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           params: [
-            cls.id, userId, cls.name, cls.teacher, cls.room, cls.color, cls.period,
-            cls.startTime, cls.endTime, JSON.stringify(cls.days),
-            cls.dayTimes ? JSON.stringify(cls.dayTimes) : null,
-            cls.semester, source, cls.sourceId ?? null,
-            cls.grade ?? null, cls.gradePercent ?? null,
-            cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null,
+            cls.id, userId, s('name', cls.name), s('teacher', cls.teacher), s('room', cls.room), cls.color, s('period', cls.period),
+            s('start_time', cls.startTime), s('end_time', cls.endTime), s('days', JSON.stringify(cls.days)),
+            s('day_times', cls.dayTimes ? JSON.stringify(cls.dayTimes) : null),
+            s('semester', cls.semester), source, s('source_id', cls.sourceId),
+            s('grade', cls.grade), s('grade_percent', cls.gradePercent),
+            s('category_weights', cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null),
             cls.weightSource ?? null, cls.isAp ?? detectApFromName(cls.name) ? 1 : 0,
           ],
         });
@@ -2259,12 +2442,12 @@ export async function syncClassesFromSource(
         sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
-          cls.id, userId, cls.name, cls.teacher, cls.room, cls.color, cls.period,
-          cls.startTime, cls.endTime, JSON.stringify(cls.days),
-          cls.dayTimes ? JSON.stringify(cls.dayTimes) : null,
-          cls.semester, source, null,
-          cls.grade ?? null, cls.gradePercent ?? null,
-          cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null,
+          cls.id, userId, s('name', cls.name), s('teacher', cls.teacher), s('room', cls.room), cls.color, s('period', cls.period),
+          s('start_time', cls.startTime), s('end_time', cls.endTime), s('days', JSON.stringify(cls.days)),
+          s('day_times', cls.dayTimes ? JSON.stringify(cls.dayTimes) : null),
+          s('semester', cls.semester), source, null,
+          s('grade', cls.grade), s('grade_percent', cls.gradePercent),
+          s('category_weights', cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null),
           cls.weightSource ?? null, cls.isAp ?? detectApFromName(cls.name) ? 1 : 0,
         ],
       });
@@ -2307,12 +2490,12 @@ export async function syncClassesFromSource(
                 grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?
               WHERE id = ? AND user_id = ?`,
         params: [
-          merged.name, merged.teacher, merged.room, merged.color, merged.period,
-          merged.startTime, merged.endTime, JSON.stringify(merged.days),
-          merged.dayTimes ? JSON.stringify(merged.dayTimes) : null,
-          merged.semester, merged.source ?? null, merged.sourceId ?? null, merged.grade ?? null,
-          merged.gradePercent ?? null,
-          merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null,
+          s('name', merged.name), s('teacher', merged.teacher), s('room', merged.room), merged.color, s('period', merged.period),
+          s('start_time', merged.startTime), s('end_time', merged.endTime), s('days', JSON.stringify(merged.days)),
+          s('day_times', merged.dayTimes ? JSON.stringify(merged.dayTimes) : null),
+          s('semester', merged.semester), merged.source ?? null, s('source_id', merged.sourceId), s('grade', merged.grade),
+          s('grade_percent', merged.gradePercent),
+          s('category_weights', merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null),
           merged.weightSource ?? null, merged.isAp ?? false ? 1 : 0,
           merged.id, userId,
         ],
@@ -2325,12 +2508,12 @@ export async function syncClassesFromSource(
         sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
-          cls.id, userId, cls.name, cls.teacher, cls.room, cls.color, cls.period,
-          cls.startTime, cls.endTime, JSON.stringify(cls.days),
-          cls.dayTimes ? JSON.stringify(cls.dayTimes) : null,
-          cls.semester, source, cls.sourceId ?? null,
-          cls.grade ?? null, cls.gradePercent ?? null,
-          cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null,
+          cls.id, userId, s('name', cls.name), s('teacher', cls.teacher), s('room', cls.room), cls.color, s('period', cls.period),
+          s('start_time', cls.startTime), s('end_time', cls.endTime), s('days', JSON.stringify(cls.days)),
+          s('day_times', cls.dayTimes ? JSON.stringify(cls.dayTimes) : null),
+          s('semester', cls.semester), source, s('source_id', cls.sourceId),
+          s('grade', cls.grade), s('grade_percent', cls.gradePercent),
+          s('category_weights', cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null),
           cls.weightSource ?? null, cls.isAp ?? detectApFromName(cls.name) ? 1 : 0,
         ],
       });
@@ -2354,6 +2537,8 @@ export async function syncHomeworkFromSource(
   userId: string,
   syncId: string = '',
 ): Promise<{ added: number; updated: number; removed: number; logEntries: Omit<SyncLogEntry, 'id' | 'occurredAt'>[] }> {
+  await ensureReady();
+  const s = sealer('homework', userId);
   const logEntries: Omit<SyncLogEntry, 'id' | 'occurredAt'>[] = [];
   const writeQueries: Array<{ sql: string; params: unknown[] }> = [];
 
@@ -2371,7 +2556,7 @@ export async function syncHomeworkFromSource(
       [source, userId],
     );
   }
-  const existing = existingRows.map((r) => dbToHomework(r as Record<string, unknown>));
+  const existing = existingRows.map((r) => dbToHomework(openRow('homework', r as Record<string, unknown>, userId)));
 
   const bySourceId = new Map<string, Homework>();
   for (const hw of existing) {
@@ -2388,10 +2573,10 @@ export async function syncHomeworkFromSource(
         sql: `INSERT INTO homework (id, user_id, class_id, title, description, due_date, completed, priority, source, source_id, score, category, flags, teacher_note, score_percent)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
-          hw.id, userId, hw.classId, hw.title, hw.description, hw.dueDate,
+          hw.id, userId, hw.classId, s('title', hw.title), s('description', hw.description), s('due_date', hw.dueDate),
           hw.completed ? 1 : 0, hw.priority, source, null,
-          hw.score ?? null, hw.category ?? null, hw.flags ?? null,
-          hw.teacherNote ?? null, hw.scorePercent ?? null,
+          s('score', hw.score), s('category', hw.category), s('flags', hw.flags),
+          s('teacher_note', hw.teacherNote), s('score_percent', hw.scorePercent),
         ],
       });
       added++;
@@ -2427,11 +2612,11 @@ export async function syncHomeworkFromSource(
                 score_percent = ?
               WHERE id = ? AND user_id = ?`,
         params: [
-          merged.classId, merged.title, merged.description, merged.dueDate,
+          merged.classId, s('title', merged.title), s('description', merged.description), s('due_date', merged.dueDate),
           merged.completed ? 1 : 0, merged.priority,
-          merged.source, merged.sourceId ?? null,
-          merged.score ?? null, merged.category ?? null, merged.flags ?? null,
-          merged.teacherNote ?? null, merged.scorePercent ?? null,
+          merged.source, s('source_id', merged.sourceId),
+          s('score', merged.score), s('category', merged.category), s('flags', merged.flags),
+          s('teacher_note', merged.teacherNote), s('score_percent', merged.scorePercent),
           merged.id, userId,
         ],
       });
@@ -2442,10 +2627,10 @@ export async function syncHomeworkFromSource(
         sql: `INSERT INTO homework (id, user_id, class_id, title, description, due_date, completed, priority, source, source_id, score, category, flags, teacher_note, score_percent)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
-          hw.id, userId, hw.classId, hw.title, hw.description, hw.dueDate,
-          hw.completed ? 1 : 0, hw.priority, source, hw.sourceId ?? null,
-          hw.score ?? null, hw.category ?? null, hw.flags ?? null,
-          hw.teacherNote ?? null, hw.scorePercent ?? null,
+          hw.id, userId, hw.classId, s('title', hw.title), s('description', hw.description), s('due_date', hw.dueDate),
+          hw.completed ? 1 : 0, hw.priority, source, s('source_id', hw.sourceId),
+          s('score', hw.score), s('category', hw.category), s('flags', hw.flags),
+          s('teacher_note', hw.teacherNote), s('score_percent', hw.scorePercent),
         ],
       });
       if (syncId) {

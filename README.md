@@ -242,9 +242,27 @@ Canopy stores student data (classes, grades, assignments, schedules, PowerSchool
 - **Local files** — `config.json` and `.env.local` hold secrets for local/self-hosted sync and are gitignored. Keep them private to your user: `chmod 600 config.json .env.local`.
 - **Deleting an account** removes every per-user row (settings, classes, homework, exams, tasks, grade history, sync log, sessions, school accounts).
 - **Apple apps** — the watch session token lives in the Keychain (this-device-only), the watch's cached grades are a protected file excluded from backups, and the apps only send the session over HTTPS.
-- **Database at rest** — grades and class text are plaintext columns; enable encryption at rest at your database provider.
+- **Database at rest** — with `DATA_ENCRYPTION_KEY` set, student data is encrypted by the app (AES-256-GCM) before it is stored. See [Encrypting student data](#encrypting-student-data).
 
 See [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) for the full audit and remaining known risks.
+
+---
+
+## Encrypting student data
+
+Off until you set a key. With it on, names, usernames, classes, grades, assignments, exams, tasks, notes, dates, settings, sync logs and saved school logins are stored as ciphertext. IDs, record timestamps, on/off flags, status and type labels, priorities, colours and sort order stay readable. The server decrypts data to use it, so this protects a stolen database or backup, not a compromised server.
+
+**Turning it on**
+
+1. Settings → Backup & Restore → export a backup (the file is not encrypted; keep it private).
+2. Generate a key: `openssl rand -base64 32`. **Save a copy somewhere safe first. If the key is lost, the data cannot be recovered.**
+3. If you run the self-hosted sync runner, update it to this version and add the same `DATA_ENCRYPTION_KEY` to its `.env`.
+4. Add `DATA_ENCRYPTION_KEY` to Vercel (Production) and redeploy.
+5. Sign in as admin: the dashboard shows whether anything is still in plain text. The first request after step 4 converts existing data and may be slow; if it times out, the next one carries on.
+
+A wrong or missing key makes the app refuse to run rather than overwrite anything. Changing the key is not supported.
+
+**Turning it off (required before rolling back to an older release):** keep the key, add `DATA_ENCRYPTION_MODE=decrypt`, redeploy, open the app once, then remove both variables.
 
 ---
 

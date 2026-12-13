@@ -94,6 +94,8 @@ async function waitFor(url, ms) {
     CHROME_PATH: process.env.CHROME_PATH || '',
     CANOPY_LOW_CPU: '1',
     E2E_SHOTS_DIR: process.env.E2E_SHOTS_DIR || '', // optional: tests save screenshots here
+    // E2E_ENCRYPT=1 runs the whole suite with student data encrypted.
+    ...(process.env.E2E_ENCRYPT === '1' ? { DATA_ENCRYPTION_KEY: 'e2e-data-key-not-secret-0123456789abcdef' } : {}),
   };
 
   let code = 1;

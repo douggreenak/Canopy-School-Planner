@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { BASE } from './helpers/env';
-import { register, client, demoClasses, uniqueName, fakeIp, type Session } from './helpers/api';
+import { register, client, demoClasses, uniqueName, fakeIp, type Session, userId } from './helpers/api';
 import { testDb } from './helpers/db';
 import type { ScheduleDisruption } from '@/types';
 
@@ -109,7 +109,7 @@ describe('account deletion', () => {
     await me.post('/api/classes', cls);
     const db = await testDb();
     try {
-      const [[u]] = await db.query<never[]>('SELECT id FROM users WHERE username = ?', [s.username.toLowerCase()]) as unknown as [{ id: string }[]];
+      const u = { id: await userId(s) };
       await db.query('INSERT INTO archived_classes (id, user_id, name, teacher, period, school_year) VALUES (?,?,?,?,?,?)', [`arch-${u.id}`, u.id, 'Old', 'T', 1, '2024-25']);
       const res = await me.post('/api/auth', { action: 'deleteAccount', password: s.password });
       expect(res.status).toBe(200);

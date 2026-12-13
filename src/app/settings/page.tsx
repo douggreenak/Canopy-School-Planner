@@ -99,6 +99,7 @@ function SettingsInner() {
     hasPowerschool: boolean;
     powerschoolUrl: string;
     powerschoolUsername: string;
+    dataEncrypted?: boolean;
   } | null>(null);
 
   // Live database health
@@ -628,6 +629,7 @@ function SettingsInner() {
       <Typography variant="h1" sx={{ fontSize: '1.75rem', fontWeight: 400, mb: 1 }}>Settings</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         Configure your school, appearance, and PowerSchool integration. Your data syncs across every device automatically.
+        {setupStatus?.dataEncrypted && ' Your school data is encrypted in the database.'}
       </Typography>
 
       <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 2 }}>

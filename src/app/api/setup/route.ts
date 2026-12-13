@@ -12,6 +12,7 @@ import {
   getSyncStatus,
   setSyncStatus,
 } from '@/lib/db';
+import { dataMode } from '@/lib/dataCrypto';
 import { getSessionUserId } from '@/lib/auth';
 import { checkPowerSchoolUrl } from '@/lib/safeUrl';
 
@@ -46,6 +47,7 @@ export async function GET(request: Request) {
     hasDatabase: configured,
     hasClassroomOAuth: !!cfg.googleClientId,
     hasPowerschool: !!ps.password,
+    dataEncrypted: dataMode() === 'on',
     powerschoolUrl: ps.url || '',
     powerschoolUsername: ps.username || '',
   });

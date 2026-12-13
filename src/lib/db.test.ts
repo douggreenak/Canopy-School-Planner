@@ -39,6 +39,7 @@ beforeEach(() => {
   mocks.connection.rollback.mockResolvedValue(undefined);
   mocks.connection.release.mockImplementation(() => {});
   mocks.pool.getConnection.mockResolvedValue(mocks.connection as never);
+  mocks.pool.query.mockResolvedValue([[], []]);
 });
 
 describe('deleteUserAndAllData', () => {

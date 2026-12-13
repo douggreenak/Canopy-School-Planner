@@ -104,9 +104,8 @@ export async function getServerSessionUser(): Promise<{ id: string; username: st
 }
 
 export async function deleteSession(request: Request): Promise<void> {
-  const cookieHeader = request.headers.get('cookie') ?? '';
-  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]*)`));
-  const token = match?.[1];
+  // Cookie (web) or bearer (the Apple apps) — signing out must revoke either.
+  const token = getSessionToken(request);
   if (token) await deleteDbSession(token);
 }
 

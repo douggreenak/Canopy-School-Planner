@@ -1,7 +1,7 @@
 // Pretend-grade storage and the full-account export / import, against the real
 // server and a real (throwaway) database.
 import { describe, it, expect } from 'vitest';
-import { register, client, makeClass, type Session } from './helpers/api';
+import { register, client, makeClass, type Session, userId } from './helpers/api';
 import { testDb } from './helpers/db';
 import type { Homework } from '@/types';
 
@@ -64,9 +64,9 @@ describe('backup export', () => {
     const { cls } = await seed(s);
     await client(s).put('/api/grade-sandbox', { classId: cls.id, overrides: { 'src-a': 95 } });
     const db = await testDb();
-    await db.query('INSERT INTO settings (user_id, `key`, value) SELECT id, ?, ? FROM users WHERE username = ?', ['powerschoolUrl', 'https://ps.example.edu', s.username]);
-    await db.query('INSERT INTO settings (user_id, `key`, value) SELECT id, ?, ? FROM users WHERE username = ?', ['powerschoolPassword', 'SUPER-SECRET-CIPHERTEXT', s.username]);
-    await db.query('INSERT INTO settings (user_id, `key`, value) SELECT id, ?, ? FROM users WHERE username = ?', ['powerschoolUsername', 'student123', s.username]);
+    await db.query('INSERT INTO settings (user_id, `key`, value) VALUES (?, ?, ?)', [await userId(s), 'powerschoolUrl', 'https://ps.example.edu']);
+    await db.query('INSERT INTO settings (user_id, `key`, value) VALUES (?, ?, ?)', [await userId(s), 'powerschoolPassword', 'SUPER-SECRET-CIPHERTEXT']);
+    await db.query('INSERT INTO settings (user_id, `key`, value) VALUES (?, ?, ?)', [await userId(s), 'powerschoolUsername', 'student123']);
     await db.end();
 
     expect((await exportOf(s, 'wrong-password-1')).status).toBe(401);
@@ -143,8 +143,8 @@ describe('backup import', () => {
     const s = await register();
     await seed(s);
     const db = await testDb();
-    await db.query('INSERT INTO settings (user_id, `key`, value) SELECT id, ?, ? FROM users WHERE username = ?', ['powerschoolUrl', 'https://ps.example.edu', s.username]);
-    await db.query('INSERT INTO settings (user_id, `key`, value) SELECT id, ?, ? FROM users WHERE username = ?', ['powerschoolUsername', 'student123', s.username]);
+    await db.query('INSERT INTO settings (user_id, `key`, value) VALUES (?, ?, ?)', [await userId(s), 'powerschoolUrl', 'https://ps.example.edu']);
+    await db.query('INSERT INTO settings (user_id, `key`, value) VALUES (?, ?, ?)', [await userId(s), 'powerschoolUsername', 'student123']);
     const file = JSON.parse(await (await exportOf(s)).text());
     const c = client(s);
 
@@ -156,9 +156,11 @@ describe('backup import', () => {
 
     const ok = await c.post('/api/backup', { action: 'import', password: s.password, backup: file, powerschoolPassword: 'my-ps-password' });
     expect(ok.status).toBe(200);
-    const [rows] = await db.query('SELECT `key`, value FROM settings WHERE user_id = (SELECT id FROM users WHERE username = ?) AND `key` LIKE ?', [s.username, 'powerschool%']) as unknown as [{ key: string; value: string }[]];
+    const [rows] = await db.query('SELECT `key`, value FROM settings WHERE user_id = ? AND `key` LIKE ?', [await userId(s), 'powerschool%']) as unknown as [{ key: string; value: string }[]];
     const byKey = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-    expect(byKey.powerschoolUrl).toBe('https://ps.example.edu');
+    if (process.env.DATA_ENCRYPTION_KEY) expect(byKey.powerschoolUrl).toMatch(/^cnp1:/);
+    else expect(byKey.powerschoolUrl).toBe('https://ps.example.edu');
+    expect((await c.get<{ powerschoolUrl: string }>('/api/setup')).powerschoolUrl).toBe('https://ps.example.edu');
     expect(byKey.powerschoolPassword).toBeTruthy();
     expect(byKey.powerschoolPassword).not.toContain('my-ps-password');
     expect(byKey.powerschoolUsername).not.toBe('student123'); // stored encrypted again
@@ -166,7 +168,7 @@ describe('backup import', () => {
     // skipping is allowed: no password gets stored
     const skip = await c.post('/api/backup', { action: 'import', password: s.password, backup: file, skipPowerschool: true });
     expect(skip.status).toBe(200);
-    const [after] = await db.query('SELECT `key` FROM settings WHERE user_id = (SELECT id FROM users WHERE username = ?) AND `key` = ?', [s.username, 'powerschoolPassword']) as unknown as [unknown[]];
+    const [after] = await db.query('SELECT `key` FROM settings WHERE user_id = ? AND `key` = ?', [await userId(s), 'powerschoolPassword']) as unknown as [unknown[]];
     expect(after).toHaveLength(0);
     await db.end();
   });

@@ -1,5 +1,5 @@
 import { getSessionUserId } from '@/lib/auth';
-import { getUserById, getSystemStats, initializeDatabase } from '@/lib/db';
+import { getUserById, getSystemStats, getEncryptionStatus, initializeDatabase } from '@/lib/db';
 
 let dbReady = false;
 async function ensureDb() {
@@ -14,7 +14,7 @@ export async function GET(request: Request) {
     const user = await getUserById(userId);
     if (!user || user.role !== 'admin') return Response.json({ error: 'Forbidden' }, { status: 403 });
     const stats = await getSystemStats();
-    return Response.json(stats);
+    return Response.json({ ...stats, encryption: await getEncryptionStatus() });
   } catch {
     console.error('GET /api/admin/stats failed');
     return Response.json({ error: 'Internal server error' }, { status: 500 });

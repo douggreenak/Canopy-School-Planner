@@ -27,6 +27,12 @@ export async function register(username = uniqueName(), password = 'correct-hors
   return { token, username, password };
 }
 
+/** Ask the app for the id: the stored username may be encrypted. */
+export async function userId(session: Session): Promise<string> {
+  const me = await (await fetch(`${BASE}/api/auth`, { headers: { authorization: `Bearer ${session.token}` } })).json() as { user: { id: string } };
+  return me.user.id;
+}
+
 export function client(session: Session) {
   const call = (path: string, init: RequestInit = {}) => fetch(`${BASE}${path}`, {
     ...init,
