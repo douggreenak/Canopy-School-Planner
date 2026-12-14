@@ -658,6 +658,8 @@ export async function scrapePowerSchool(
     };
 
     let rawClasses: RawClass[] = [];
+    let classesPageUrl = '';
+    let extractClassesFn: (() => RawClass[]) | null = null;
 
     for (const url of classPagesToTry) {
       try {
@@ -666,7 +668,7 @@ export async function scrapePowerSchool(
         continue;
       }
 
-      const scraped = await page.evaluate(() => {
+      const extractClasses = () => {
         type TermFrnInner = {
           term: string;
           termType: string;
@@ -932,14 +934,57 @@ export async function scrapePowerSchool(
         });
 
         return results;
-      });
+      };
+      extractClassesFn = extractClasses;
+      const scraped = await page.evaluate(extractClasses);
 
       if (scraped.length > 0) {
         rawClasses = scraped;
         log.push(`Found ${scraped.length} classes on ${url}`);
+        classesPageUrl = url;
         break;
       } else {
         log.push(`No classes on ${url}`);
+      }
+    }
+
+    // ===================== OTHER SCHOOL TABS =====================
+    // A student enrolled at more than one school (e.g. a home school plus a
+    // CTE program) gets one tab per school on the Grades and Attendance page
+    // ("Grades and Attendance LTH" | "Grades and Attendance CTE"), but the
+    // page only renders the default school's classes. Every other tab is a
+    // plain link to home.html?schoolid=N — visit each and scrape it the same
+    // way. A school with no assignments just yields classes with none.
+    if (rawClasses.length > 0 && extractClassesFn && /\/guardian\/home\.html/.test(classesPageUrl)) {
+      try {
+        const otherTabs = await page.evaluate(() => {
+          const out: { label: string; href: string }[] = [];
+          const links = document.querySelectorAll<HTMLAnchorElement>('ul.tabs a[role="tab"], #nav-secondary a');
+          links.forEach((a) => {
+            const raw = a.getAttribute('href') || '';
+            if (!raw || raw === '#' || !/schoolid=/i.test(raw)) return;
+            out.push({ label: (a.textContent || '').replace(/\s+/g, ' ').trim(), href: a.href });
+          });
+          return out;
+        });
+        const seenTabs = new Set<string>();
+        for (const tab of otherTabs) {
+          const schoolId = /schoolid=([^&#]+)/i.exec(tab.href)?.[1];
+          if (!schoolId || seenTabs.has(schoolId)) continue;
+          seenTabs.add(schoolId);
+          try {
+            await page.goto(tab.href, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            const tabClasses = await page.evaluate(extractClassesFn);
+            log.push(`Found ${tabClasses.length} classes on school tab "${tab.label}" (schoolid=${schoolId})`);
+            // Same course name + period can exist at two schools, so keep the
+            // sourceId distinct for every school but the default one.
+            for (const c of tabClasses) rawClasses.push({ ...c, sourceId: `${c.sourceId}||school:${schoolId}` });
+          } catch (err) {
+            log.push(`Could not read school tab "${tab.label}": ${(err as Error).message}`);
+          }
+        }
+      } catch (err) {
+        log.push(`School tab discovery failed: ${(err as Error).message}`);
       }
     }
 
