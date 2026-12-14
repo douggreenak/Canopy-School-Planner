@@ -10,9 +10,10 @@ import Typography from '@mui/material/Typography';
 import Slider from '@mui/material/Slider';
 import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
+import TextField from '@mui/material/TextField';
 import { alpha, useTheme } from '@mui/material/styles';
 import { predictGradeChange, categoryIsWeighted } from '@/lib/gradeEngine';
-import { gradeColor, homeworkPercent } from '@/lib/grades';
+import { gradeColor, homeworkPercent, isExtraCreditItem, extraCreditPoints } from '@/lib/grades';
 import type { SchoolClass, Homework } from '@/types';
 import { useEnterConfirm } from '@/lib/hooks';
 import GradeOutlookChart from '@/components/GradeOutlookChart';
@@ -61,11 +62,15 @@ function GradeBox({ label, value, color, emphasized }: { label: string; value?: 
 // to "what if I scored X% on this?" and see the class grade before vs. after.
 export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, homework, assignment }: Props) {
   const theme = useTheme();
-  const currentPct = assignment ? homeworkPercent(assignment) : null;
+  const isEc = !!assignment && isExtraCreditItem(assignment);
+  const currentEcPoints = assignment ? extraCreditPoints(assignment.score) : null;
+  const currentPct = assignment && !isEc ? homeworkPercent(assignment) : null;
+  // For an extra-credit item (0 points possible) this is POINTS earned, not a percent.
   const [percent, setPercent] = useState(85);
+  const ecMax = Math.max(10, Math.ceil((currentEcPoints ?? 0) * 2 / 5) * 5);
 
   useEffect(() => {
-    if (open) setPercent(Math.round(currentPct ?? 85));
+    if (open) setPercent(isEc ? (currentEcPoints ?? 5) : Math.round(currentPct ?? 85));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, assignment?.id]);
 
@@ -110,6 +115,45 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
         )}
       </DialogTitle>
       <DialogContent>
+        {isEc ? (
+          <>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+              {currentEcPoints != null
+                ? `This is extra credit (out of 0 points). You currently have ${currentEcPoints} point${currentEcPoints === 1 ? '' : 's'} on it.`
+                : "This is extra credit (out of 0 points) and isn't scored yet."}
+              {' '}Every point you earn is added to your points earned without adding to the points possible, so it can only raise your {cls.name} grade. Choose how many points to try.
+            </Typography>
+            <Box sx={{ textAlign: 'center', mb: 0.5 }}>
+              <Typography variant="caption" color="text.secondary">Points earned on this assignment</Typography>
+              <Typography sx={{ fontSize: '2.25rem', fontWeight: 600, lineHeight: 1.1 }}>{percent} <Typography component="span" color="text.secondary" sx={{ fontSize: '1rem' }}>/ 0</Typography></Typography>
+            </Box>
+            <Box sx={{ px: 1.5 }}>
+              <Slider
+                value={Math.min(percent, ecMax)}
+                onChange={(_, v) => setPercent(v as number)}
+                min={0}
+                max={ecMax}
+                step={0.5}
+                marks={[{ value: 0, label: '0' }, { value: ecMax / 2, label: String(ecMax / 2) }, { value: ecMax, label: String(ecMax) }]}
+                valueLabelDisplay="off"
+                aria-label="Simulated extra credit points earned"
+              />
+            </Box>
+            <Box sx={{ display: 'flex', justifyContent: 'center', mt: 1 }}>
+              <TextField
+                size="small"
+                label="Points"
+                value={percent}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= 0 && n <= 1000) setPercent(n);
+                }}
+                slotProps={{ htmlInput: { inputMode: 'decimal', 'aria-label': 'Extra credit points earned', style: { textAlign: 'center', width: 70 } } }}
+              />
+            </Box>
+          </>
+        ) : (
+          <>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           {currentPct != null
             ? `You currently have ${currentPct.toFixed(1)}% on this assignment. Drag the slider to try a different score and see what it would do to your ${cls.name} grade.`
@@ -133,6 +177,9 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
           />
         </Box>
 
+          </>
+        )}
+
         <Box sx={{ display: 'flex', alignItems: 'stretch', gap: 1, mt: 2 }}>
           <GradeBox label="Grade now" value={oldGrade} color={oldColor} />
           <Typography variant="h5" color="text.disabled" sx={{ alignSelf: 'center' }}>→</Typography>
@@ -153,7 +200,7 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
           </Box>
         )}
 
-        {outlook && (
+        {outlook && !isEc && (
           <Box sx={{ mt: 2 }}>
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
               Class grade outlook

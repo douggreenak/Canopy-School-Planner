@@ -4,7 +4,7 @@
 // are our recalculation, not PowerSchool's own number.
 
 import type { Homework } from '@/types';
-import { parseScorePercent, extraCreditPoints } from '@/lib/grades';
+import { parseScorePercent, extraCreditPoints, isExtraCreditItem } from '@/lib/grades';
 
 /**
  * Whole-letter-grade 4.0-scale GPA points for a percent grade (0-100) — A is
@@ -358,10 +358,17 @@ export function predictGradeChange(
   return projectGrade(assignments, updated, weights, officialGrade);
 }
 
-/** A copy of the assignment scored at `percent` (and no longer exempt, since a pretend score is meant to count). */
-function withPercent(h: Homework, percent: number): Homework {
+/**
+ * A copy of the assignment with a pretend score (and no longer exempt, since a
+ * pretend score is meant to count). For a ZERO-points-possible extra-credit
+ * item the value is POINTS earned ("10/0"), not a percent.
+ */
+function withPercent(h: Homework, value: number): Homework {
   const flags = h.flags ? h.flags.replace(/exempt/gi, '').replace(/\s{2,}/g, ' ').trim() : h.flags;
-  return { ...h, scorePercent: percent, flags: flags || undefined };
+  if (isExtraCreditItem(h)) {
+    return { ...h, score: `${value}/0`, scorePercent: undefined, flags: flags || undefined };
+  }
+  return { ...h, scorePercent: value, flags: flags || undefined };
 }
 
 /** Key a pretend score is stored under: stable across syncs when PowerSchool gave the item an id. */

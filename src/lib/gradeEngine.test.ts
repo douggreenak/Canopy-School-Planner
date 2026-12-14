@@ -320,4 +320,12 @@ describe('extra credit (earned points over zero possible)', () => {
     const items = [pts('Test', '80/100', 80), pts('Quiz', '5/0')];
     expect(overallGrade(items, { Test: 50, Quiz: 50 })).toBeCloseTo(80, 5);
   });
+
+  it('predicts with POINTS (not percent) for an out-of-0 item', () => {
+    const ec = { ...pts('Test', '--/0'), id: 'ec' };
+    const items = [pts('Test', '90/100', 90), ec];
+    const r = predictGradeChange(items, { Test: 100 }, 'ec', 5, 90);
+    expect(r.newGrade).toBeCloseTo(95, 5);
+    expect(applyOverrides(items, { ec: 10 }).find((h) => h.id === 'ec')?.score).toBe('10/0');
+  });
 });

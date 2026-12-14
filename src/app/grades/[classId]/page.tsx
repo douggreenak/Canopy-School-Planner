@@ -78,6 +78,8 @@ import {
   letterFromPercent,
   flagSeverity,
   homeworkPercent,
+  isExtraCreditItem,
+  extraCreditPoints,
   statusCounts,
   relativeDueLabel,
   fullDueLabel,
@@ -192,7 +194,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
     return Array.from(byCategory.entries()).map(([name, items]) => ({
       name,
       count: items.length,
-      graded: items.filter((h) => homeworkPercent(h) != null).length,
+      graded: items.filter((h) => homeworkPercent(h) != null || extraCreditPoints(h.score) !== null).length,
       avg: pooledPercent(items)?.percent ?? null,
     })).sort((a, b) => b.count - a.count);
   }, [shownHomework]);
@@ -1189,8 +1191,10 @@ function SandboxScoreField({
   override: number | undefined;
   onChange: (key: string, percent: number | null) => void;
 }) {
-  const realPct = homeworkPercent(real);
-  const possible = pointsPossible(real);
+  const isEc = isExtraCreditItem(real);
+  const realEc = extraCreditPoints(real.score);
+  const realPct = isEc ? realEc : homeworkPercent(real);
+  const possible = isEc ? undefined : pointsPossible(real);
   const key = overrideKey(h);
   // While the field is being edited keep exactly what was typed ("85."); otherwise follow the saved value (so a reset elsewhere clears it).
   const [draft, setDraft] = useState<string | null>(null);
@@ -1209,17 +1213,17 @@ function SandboxScoreField({
           const n = Number(v);
           if (Number.isFinite(n) && n >= 0 && n <= 200) onChange(key, n);
         }}
-        placeholder={realPct != null ? realPct.toFixed(0) : '—'}
+        placeholder={realPct != null ? (isEc ? String(realPct) : realPct.toFixed(0)) : '—'}
         error={text.trim() !== '' && !(Number(text) >= 0 && Number(text) <= 200)}
         slotProps={{
-          htmlInput: { inputMode: 'decimal', 'aria-label': `Pretend score percent for ${h.title}`, style: { textAlign: 'right', width: 52 } },
-          input: { endAdornment: <InputAdornment position="end">%</InputAdornment> },
+          htmlInput: { inputMode: 'decimal', 'aria-label': `Pretend ${isEc ? 'extra credit points' : 'score percent'} for ${h.title}`, style: { textAlign: 'right', width: 52 } },
+          input: { endAdornment: <InputAdornment position="end">{isEc ? 'pts' : '%'}</InputAdornment> },
         }}
         sx={{ '& .MuiOutlinedInput-root': { bgcolor: override !== undefined ? 'action.selected' : undefined } }}
       />
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25, minHeight: '1.2em' }}>
         {override !== undefined
-          ? `${possible && shownPct != null ? `≈ ${((shownPct / 100) * possible).toFixed(1).replace(/\.0$/, '')}/${possible} · ` : ''}real: ${h.score || (realPct != null ? `${realPct.toFixed(1)}%` : 'ungraded')}`
+          ? `${possible && shownPct != null ? `≈ ${((shownPct / 100) * possible).toFixed(1).replace(/\.0$/, '')}/${possible} · ` : ''}real: ${h.score || (realPct != null ? `${realPct.toFixed(1)}%` : 'ungraded')}${isEc ? ' (extra credit)' : ''}`
           : h.score || ''}
       </Typography>
     </Box>

@@ -50,6 +50,15 @@ export function parseScorePercent(raw: string | undefined): number | null {
 }
 
 /**
+ * True for an extra-credit item: PowerSchool shows zero points possible
+ * ("10/0", or "--/0" while not yet scored). Such an item has no percent; what
+ * you earn on it is a number of points, not a percentage.
+ */
+export function isExtraCreditItem(h: { score?: string }): boolean {
+  return /^(?:--|—|\d+(?:\.\d+)?)\s*\/\s*0+(?:\.0+)?$/.test((h.score ?? '').replace(/\s+/g, ' ').trim());
+}
+
+/**
  * Points earned on an extra-credit item, or null when the item isn't one.
  * PowerSchool shows extra credit as earned points over ZERO possible ("10/0"),
  * which has no percent — but the earned points still add to the grade (they
