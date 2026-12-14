@@ -4,7 +4,7 @@
 // are our recalculation, not PowerSchool's own number.
 
 import type { Homework } from '@/types';
-import { parseScorePercent } from '@/lib/grades';
+import { parseScorePercent, extraCreditPoints } from '@/lib/grades';
 
 /**
  * Whole-letter-grade 4.0-scale GPA points for a percent grade (0-100) — A is
@@ -93,18 +93,26 @@ function median(xs: number[]): number {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-/** Points-weighted percent over a set of graded items (see model notes above). */
+/** Points-weighted percent over a set of graded items (see model notes above). Extra-credit items ("10/0") add their earned points to the total without adding any points possible. */
 export function pooledPercent(items: Homework[]): { percent: number; estimated: boolean } | undefined {
-  const graded = items
+  let extraEarned = 0;
+  const regular: Homework[] = [];
+  for (const h of items) {
+    const ec = isExempt(h) ? null : extraCreditPoints(h.score);
+    if (ec !== null) extraEarned += ec;
+    else regular.push(h);
+  }
+  const graded = regular
     .map((h) => ({ percent: gradedPercent(h), possible: pointsPossible(h) }))
     .filter((x): x is { percent: number; possible: number | undefined } => x.percent !== undefined);
   if (graded.length === 0) return undefined;
   const known = graded.filter((g) => g.possible !== undefined).map((g) => g.possible as number);
   if (known.length === 0) {
+    // No item has points: extra credit can't be placed on a percent scale, so it's ignored here.
     return { percent: graded.reduce((s, g) => s + g.percent, 0) / graded.length, estimated: false };
   }
   const fill = median(known);
-  let earned = 0;
+  let earned = extraEarned;
   let possible = 0;
   for (const g of graded) {
     const p = g.possible ?? fill;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { unweightedGpaPoints, weightedGpaPoints, overallGrade, simulateWhatIf, simulateScoreChange, predictGradeChange, mostImpactfulAssignment, applyOverrides, projectGrade } from '@/lib/gradeEngine';
+import { unweightedGpaPoints, weightedGpaPoints, overallGrade, simulateWhatIf, simulateScoreChange, predictGradeChange, mostImpactfulAssignment, applyOverrides, projectGrade, calcGrade } from '@/lib/gradeEngine';
 import type { Homework } from '@/types';
 
 function hw(category: string, scorePercent: number | undefined): Homework {
@@ -292,5 +292,32 @@ describe('grade model accuracy', () => {
     expect(swapped.map((h) => h.scorePercent)).toEqual([100, 70]);
     const r = projectGrade([a, b], swapped, { Tests: 100 }, 70);
     expect(r.newGrade).toBeCloseTo(70 + (85 - 70), 6);
+  });
+});
+
+describe('extra credit (earned points over zero possible)', () => {
+  const pts = (category: string, score: string, scorePercent?: number): Homework => ({
+    ...hw(category, scorePercent), score,
+  });
+
+  it('adds earned points to the numerator without adding points possible', () => {
+    // 90/100 + 10 extra credit = 100/100
+    const items = [pts('Test', '90/100', 90), pts('Test', '10/0')];
+    expect(overallGrade(items, { Test: 100 })).toBeCloseTo(100, 5);
+  });
+
+  it('works in a points class with no weight table too', () => {
+    const items = [pts('X', '45/50', 90), pts('X', '5/0')];
+    expect(calcGrade(items, {}).grade).toBeCloseTo(100, 5);
+  });
+
+  it('ignores an unscored extra-credit item (--/0)', () => {
+    const items = [pts('Test', '90/100', 90), pts('Test', '--/0')];
+    expect(overallGrade(items, { Test: 100 })).toBeCloseTo(90, 5);
+  });
+
+  it('does not make a category count when it only has extra credit', () => {
+    const items = [pts('Test', '80/100', 80), pts('Quiz', '5/0')];
+    expect(overallGrade(items, { Test: 50, Quiz: 50 })).toBeCloseTo(80, 5);
   });
 });

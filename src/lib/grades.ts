@@ -49,6 +49,19 @@ export function parseScorePercent(raw: string | undefined): number | null {
   return null;
 }
 
+/**
+ * Points earned on an extra-credit item, or null when the item isn't one.
+ * PowerSchool shows extra credit as earned points over ZERO possible ("10/0"),
+ * which has no percent — but the earned points still add to the grade (they
+ * raise the numerator and leave the denominator alone). "--/0" (not yet
+ * scored) is not extra credit earned, so it returns null.
+ */
+export function extraCreditPoints(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const m = raw.replace(/\s+/g, ' ').trim().match(/^(\d+(?:\.\d+)?)\s*\/\s*0+(?:\.0+)?(?![\d.])/);
+  return m ? parseFloat(m[1]) : null;
+}
+
 // Prefer the scraper-captured scorePercent field; fall back to parsing score text.
 export function homeworkPercent(h: Homework): number | null {
   return h.scorePercent ?? parseScorePercent(h.score);
@@ -74,7 +87,7 @@ export function isLate(h: Homework): boolean {
   return !!h.flags && /(late|incomplete)/i.test(h.flags);
 }
 export function isGraded(h: Homework): boolean {
-  return homeworkPercent(h) != null;
+  return homeworkPercent(h) != null || extraCreditPoints(h.score) !== null;
 }
 // Ungraded = past-due (dueDate <= today) with no score yet and not missing.
 // Assignments still in the future aren't "ungraded" — they're just upcoming.
