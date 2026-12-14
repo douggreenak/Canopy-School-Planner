@@ -923,7 +923,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
               key={group.bucket}
               group={group}
               theme={theme}
-              onSelectAssignment={sandboxOn ? undefined : setSimAssignment}
+              onSelectAssignment={setSimAssignment}
               sandbox={sandboxOn ? { overrides: sandbox.overrides, realById: realById, onChange: sandbox.setScore } : undefined}
             />
           ))}
@@ -944,9 +944,11 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
         <AssignmentGradeSimulatorDialog
           open={!!simAssignment}
           onClose={() => setSimAssignment(null)}
-          cls={cls}
-          homework={classHomework}
-          assignment={simAssignment}
+          // In the Grade Sandbox the prediction builds on the pretend scores, and "grade now" is the pretend grade.
+          cls={sandboxOn && pretendGrade != null ? { ...cls, gradePercent: pretendGrade } : cls}
+          homework={shownHomework}
+          assignment={simAssignment ? (shownHomework.find((h) => h.id === simAssignment.id) ?? simAssignment) : null}
+          onApply={sandboxOn && simAssignment ? (value) => sandbox.setScore(overrideKey(simAssignment), value) : undefined}
         />
       )}
 
@@ -1020,7 +1022,6 @@ function BucketGroup({
 }: {
   group: { bucket: TimeBucket | 'all'; items: Homework[] };
   theme: Theme;
-  /** undefined while the Grade Sandbox is on (rows are edited instead of opened). */
   onSelectAssignment?: (h: Homework) => void;
   sandbox?: { overrides: Record<string, number>; realById: Map<string, Homework>; onChange: (key: string, percent: number | null) => void };
 }) {

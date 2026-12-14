@@ -25,6 +25,8 @@ interface Props {
   cls: SchoolClass;
   homework: Homework[]; // every assignment in this class — needed to recompute the class grade
   assignment: Homework | null;
+  /** Grade Sandbox only: puts the tried score on the assignment as a pretend grade. */
+  onApply?: (value: number) => void;
 }
 
 function GradeBox({ label, value, color, emphasized }: { label: string; value?: number; color: string; emphasized?: boolean }) {
@@ -60,7 +62,7 @@ function GradeBox({ label, value, color, emphasized }: { label: string; value?: 
 
 // Opens from clicking an assignment on the Grade Detail page: drag the slider
 // to "what if I scored X% on this?" and see the class grade before vs. after.
-export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, homework, assignment }: Props) {
+export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, homework, assignment, onApply }: Props) {
   const theme = useTheme();
   const isEc = !!assignment && isExtraCreditItem(assignment);
   const currentEcPoints = assignment ? extraCreditPoints(assignment.score) : null;
@@ -233,6 +235,11 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
         </Alert>
       </DialogContent>
       <DialogActions>
+        {onApply && (
+          <Button variant="contained" onClick={() => { onApply(percent); onClose(); }}>
+            Use this {isEc ? 'point total' : 'score'} in sandbox
+          </Button>
+        )}
         <Button onClick={onClose}>Close</Button>
       </DialogActions>
     </Dialog>
