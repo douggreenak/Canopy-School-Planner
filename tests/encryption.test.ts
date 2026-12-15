@@ -148,6 +148,13 @@ describe('encrypting an existing database', () => {
     expect((await db.getArchivedClasses('enc-user-2')).map((c) => c.name)).toEqual(['Old Chemistry']);
   });
 
+  it('skips the full re-scan right after a complete pass', async () => {
+    const db = await boot(KEY);
+    await db.initializeDatabase();
+    const [[m]] = await raw.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM encryption_meta WHERE name LIKE 'converted:%'`);
+    expect(Number(m.n)).toBe(1);
+  });
+
   it('is safe to run again: nothing is encrypted twice', async () => {
     const before = await dumpRaw();
     const db = await boot(KEY);
@@ -171,6 +178,8 @@ describe('encrypting an existing database', () => {
   it('finishes an interrupted or mixed conversion on the next start', async () => {
     await raw.query(`UPDATE classes SET name = 'written by an old instance' WHERE id = 'cls-2'`);
     await raw.query(`INSERT INTO users (id, username, password_hash) VALUES ('late', 'late.signup', 'x:y')`);
+    // The full re-scan is skipped for a few hours after a complete pass; pretend that time has passed.
+    await raw.query(`DELETE FROM encryption_meta WHERE name LIKE 'converted:%'`);
     const db = await boot(KEY);
     expect((await db.getClasses(USER)).map((c) => c.name)).toContain('written by an old instance');
     expect((await db.getEncryptionStatus()).plaintext).toBe(0);
