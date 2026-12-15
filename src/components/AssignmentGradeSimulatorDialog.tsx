@@ -69,10 +69,14 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
   const currentPct = assignment && !isEc ? homeworkPercent(assignment) : null;
   // For an extra-credit item (0 points possible) this is POINTS earned, not a percent.
   const [percent, setPercent] = useState(85);
+  const testScores = useMemo(() => quizTestScores(homework, assignment?.id), [homework, assignment?.id]);
+  const isTest = isQuizOrTest(assignment?.category);
   const ecMax = Math.max(10, Math.ceil((currentEcPoints ?? 0) * 2 / 5) * 5);
 
   useEffect(() => {
-    if (open) setPercent(isEc ? (currentEcPoints ?? 5) : Math.round(currentPct ?? 85));
+    // Unscored item: start at the typical quiz/test score (tests) or the class grade, not a made-up 85.
+    const typical = isTest ? fitScoreModel(testScores)?.mean : undefined;
+    if (open) setPercent(isEc ? (currentEcPoints ?? 5) : Math.min(100, Math.max(0, Math.round(currentPct ?? typical ?? cls.gradePercent ?? 85))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, assignment?.id]);
 
@@ -85,8 +89,6 @@ export default function AssignmentGradeSimulatorDialog({ open, onClose, cls, hom
 
   // Chance of each letter — only when this is itself a quiz/test, and only from
   // the student's OTHER graded quizzes and tests.
-  const testScores = useMemo(() => quizTestScores(homework, assignment?.id), [homework, assignment?.id]);
-  const isTest = isQuizOrTest(assignment?.category);
   const outlook = useMemo(() => {
     if (!assignment) return null;
     const model = isTest ? fitScoreModel(testScores) : null;

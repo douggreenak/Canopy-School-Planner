@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Dialog from '@mui/material/Dialog';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogContent from '@mui/material/DialogContent';
@@ -57,6 +57,12 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
   const projected = hasGrade && validWeight ? (1 - weight / 100) * currentGrade! + (weight / 100) * finalScore : null;
 
   const testScores = useMemo(() => quizTestScores(homework ?? []), [homework]);
+  // Start the slider at the typical quiz/test score (or the current grade) rather than a fixed number.
+  const startScore = Math.round(fitScoreModel(testScores)?.mean ?? currentGrade ?? 85);
+  useEffect(() => {
+    if (open) setFinalScore(Math.min(100, Math.max(0, startScore)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const outlook = useMemo(() => {
     if (currentGrade == null || !validWeight) return null;
     const w = weight / 100;
