@@ -15,10 +15,11 @@ import TableCell from '@mui/material/TableCell';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Alert from '@mui/material/Alert';
+import Slider from '@mui/material/Slider';
 import GradingIcon from '@mui/icons-material/Grading';
 import { useEnterConfirm } from '@/lib/hooks';
 import GradeOutlookChart from '@/components/GradeOutlookChart';
-import { buildOutlook, fitScoreModel, quizTestScores } from '@/lib/gradeOutlook';
+import { baseLetter, buildOutlook, fitScoreModel, quizTestScores } from '@/lib/gradeOutlook';
 import type { Homework } from '@/types';
 
 interface Props {
@@ -39,16 +40,21 @@ const TARGETS = [
 ];
 
 function neededScore(currentGrade: number, finalWeightPct: number, targetPct: number): number {
-  const courseworkWeight = 1 - finalWeightPct / 100;
-  return (targetPct - courseworkWeight * currentGrade) / (finalWeightPct / 100);
+  const w = finalWeightPct / 100;
+  return (targetPct - (1 - w) * currentGrade) / w;
 }
+
+/** Round UP to one decimal, so the score shown really does earn the grade. */
+const ceil1 = (n: number) => Math.ceil(n * 10 - 1e-9) / 10;
 
 export default function FinalGradeDialog({ open, onClose, currentGrade, className, homework }: Props) {
   const [finalWeight, setFinalWeight] = useState('20');
+  const [finalScore, setFinalScore] = useState(85);
 
   const weight = parseFloat(finalWeight);
-  const validWeight = !isNaN(weight) && weight > 0 && weight <= 100;
+  const validWeight = Number.isFinite(weight) && weight >= 1 && weight <= 100;
   const hasGrade = currentGrade != null;
+  const projected = hasGrade && validWeight ? (1 - weight / 100) * currentGrade! + (weight / 100) * finalScore : null;
 
   const testScores = useMemo(() => quizTestScores(homework ?? []), [homework]);
   const outlook = useMemo(() => {
@@ -96,12 +102,12 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
             <TextField
               label="Final Exam Weight"
               value={finalWeight}
-              onChange={(e) => setFinalWeight(e.target.value)}
+              onChange={(e) => setFinalWeight(e.target.value.replace(/[^0-9.]/g, ''))}
               size="small"
-              type="number"
-              slotProps={{ htmlInput: { min: 1, max: 100, step: 1 } }}
+              error={finalWeight !== '' && !validWeight}
+              slotProps={{ htmlInput: { inputMode: 'decimal' } }}
               sx={{ width: { xs: '100%', sm: 170 } }}
-              helperText="Percent of total grade"
+              helperText={finalWeight !== '' && !validWeight ? 'Enter 1–100' : 'Percent of total grade'}
             />
           </Stack>
 
@@ -110,7 +116,31 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
               <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                 Final Grade Outlook
               </Typography>
-              <GradeOutlookChart outlook={outlook} what="final exam" sampleCount={testScores.length} />
+              <GradeOutlookChart outlook={outlook} what="final exam" sampleCount={testScores.length} marker={finalScore} />
+            </Box>
+          )}
+
+          {projected != null && (
+            <Box>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                If I score on the final
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+                <Typography variant="h5" sx={{ fontWeight: 500 }}>{finalScore}%</Typography>
+                <Typography variant="body1" sx={{ fontWeight: 600 }}>
+                  Final grade: {projected.toFixed(1)}% ({baseLetter(projected)})
+                </Typography>
+              </Box>
+              <Slider
+                value={finalScore}
+                onChange={(_, v) => setFinalScore(v as number)}
+                min={0}
+                max={100}
+                step={1}
+                valueLabelDisplay="auto"
+                aria-label="Final exam score"
+                sx={{ mx: 1, width: 'calc(100% - 16px)' }}
+              />
             </Box>
           )}
 
@@ -131,7 +161,7 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
                   {TARGETS.map(({ label, min }) => {
                     const needed = neededScore(currentGrade!, weight, min);
                     const alreadyHave = needed <= 0;
-                    const achievable = needed <= 100;
+                    const achievable = ceil1(needed) <= 100;
                     return (
                       <TableRow key={label} sx={{ '&:last-child td': { border: 0 } }}>
                         <TableCell sx={{ fontWeight: 600, py: 0.75 }}>{label}</TableCell>
@@ -150,7 +180,7 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
                           {alreadyHave
                             ? 'Already secured'
                             : achievable
-                              ? `${needed.toFixed(1)}%`
+                              ? `${ceil1(needed).toFixed(1)}%`
                               : 'Not possible'}
                         </TableCell>
                       </TableRow>
@@ -159,7 +189,7 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
                 </TableBody>
               </Table>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                Assumes the final is worth {weight}% and the remaining {(100 - weight).toFixed(0)}% is already locked in at {currentGrade!.toFixed(1)}%.
+                Assumes the final is worth {weight}% and the remaining {parseFloat((100 - weight).toFixed(1))}% is already locked in at {currentGrade!.toFixed(1)}%.
               </Typography>
             </Box>
           )}
