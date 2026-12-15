@@ -1002,7 +1002,10 @@ export async function scrapePowerSchool(
       return out;
     });
 
-    if (rawClasses.length > 0 && extractClassesFn && /\/guardian\/home\.html/.test(classesPageUrl)) {
+    // Also runs when the default school has NO classes of its own — the
+    // student's classes may all be on another tab.
+    if (!classesPageUrl) classesPageUrl = `${baseUrl}/guardian/home.html`;
+    if (extractClassesFn && /\/guardian\/home\.html/.test(classesPageUrl)) {
       try {
         // The classes page may have been reached via a different school than the
         // one the tab strip is on, so re-read the strip from the page itself.
