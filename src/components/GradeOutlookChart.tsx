@@ -2,7 +2,7 @@
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import { alpha, useTheme } from '@mui/material/styles';
-import { MIN_SAMPLES, modelPdf, type Outlook } from '@/lib/gradeOutlook';
+import { baseLetter, MIN_SAMPLES, modelPdf, type Outlook } from '@/lib/gradeOutlook';
 
 interface Props {
   outlook: Outlook;
@@ -40,7 +40,7 @@ export default function GradeOutlookChart({ outlook, what, marker, sampleCount =
   if (model) {
     const peak = Math.max(...Array.from({ length: 101 }, (_, s) => modelPdf(model, s)));
     const pts: [number, number][] = [];
-    for (let s = 0; s <= 100; s += 1) pts.push([x(s), CURVE_H - (modelPdf(model, s) / peak) * (CURVE_H - 8)]);
+    for (let s = 0; s <= 100; s += 1) pts.push([x(s), CURVE_H - (modelPdf(model, s) / peak) * (CURVE_H - 26)]);
     line = pts.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
     area = `${line} L${W},${CURVE_H} L0,${CURVE_H} Z`;
   }
@@ -98,9 +98,9 @@ export default function GradeOutlookChart({ outlook, what, marker, sampleCount =
         {/* typical score (only when it is backed by data) */}
         {model && (
           <>
-            <line x1={x(model.mean)} x2={x(model.mean)} y1={4} y2={BAR_Y + BAR_H + 4} stroke={theme.palette.primary.main} strokeWidth={2} />
-            <text x={x(model.mean)} y={BAR_Y + BAR_H + 16} textAnchor="middle" fontSize={11} fontWeight={700} fill={theme.palette.primary.main}>
-              {Math.round(model.mean)}
+            <line x1={x(model.mean)} x2={x(model.mean)} y1={16} y2={BAR_Y + BAR_H + 4} stroke={theme.palette.primary.main} strokeWidth={2} />
+            <text x={Math.min(W - 40, Math.max(40, x(model.mean)))} y={10} textAnchor="middle" fontSize={11} fontWeight={700} fill={theme.palette.primary.main} stroke={theme.palette.background.paper} strokeWidth={3} paintOrder="stroke">
+              typical score {Math.round(model.mean)}%
             </text>
           </>
         )}
@@ -122,6 +122,11 @@ export default function GradeOutlookChart({ outlook, what, marker, sampleCount =
             )}
           </Box>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'center', mt: 0.5 }}>
+            {outlook.centerGrade !== undefined && (
+              <>
+                <b>A typical {Math.round(model.mean)}% on the {what} would finish the class at {outlook.centerGrade.toFixed(1)}% ({baseLetter(outlook.centerGrade)}).</b>{' '}
+              </>
+            )}
             Probability is calculated from the data of your {model.n} graded quizzes and tests (average {model.mean.toFixed(0)}%, typical swing ±{model.sd.toFixed(0)} points). The bell curve shows how likely each {what} score is; the bar shows the letter grade you&apos;d finish the class with.
           </Typography>
         </>

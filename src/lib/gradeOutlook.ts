@@ -168,6 +168,8 @@ export interface Outlook {
   otherProbability: number;
   /** Score the bar is centred on (the typical score, or the fallback when no model). */
   center: number;
+  /** Class grade you'd finish with if you score the typical score (undefined without a model). */
+  centerGrade?: number;
 }
 
 /** Smallest score in [0,100] for which gradeAt(score) >= target; null if even 100 can't do it. */
@@ -224,5 +226,5 @@ export function buildOutlook(
     }))
     .reverse(); // lowest letter first
   const shown = bands.reduce((s, b) => s + (b.probability ?? 0), 0);
-  return { bands, model, otherProbability: model ? Math.max(0, 1 - shown) : 0, center };
+  return { bands, model, otherProbability: model ? Math.max(0, 1 - shown) : 0, center, centerGrade: model ? gradeAt(center) : undefined };
 }
