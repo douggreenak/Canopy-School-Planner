@@ -260,6 +260,14 @@ async function convertAll(pool: Pool, direction: Direction): Promise<number> {
 export async function encryptDatabase(pool: Pool): Promise<void> {
   await pool.query(`CREATE TABLE IF NOT EXISTS encryption_meta (name VARCHAR(64) PRIMARY KEY, value TEXT NOT NULL)`);
   const known = await verifyKey(pool); // before changing anything
+  // Every new server process used to re-check ~14 tables' schemas and re-scan every
+  // column for plain text (very slow on a serverless cold start). Once a full pass
+  // has finished, repeat it only occasionally: the app itself seals everything it writes.
+  const marker = `converted:${cipherPrefixPattern()}`;
+  if (known) {
+    const done = Number((await select(pool, `SELECT value FROM encryption_meta WHERE name = ?`, [marker]))[0]?.value ?? 0);
+    if (Date.now() - done < FULL_PASS_INTERVAL_MS) return;
+  }
   await widenColumns(pool);
   if (!known) {
     // Written before the first value is encrypted, so keyless processes stop here on.
@@ -268,13 +276,19 @@ export async function encryptDatabase(pool: Pool): Promise<void> {
   }
   const converted = await convertAll(pool, 'encrypt');
   if (converted > 0) console.info(`[db] encrypted ${converted} row(s)`);
+  await pool.query(
+    `INSERT INTO encryption_meta (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)`,
+    [marker, String(Date.now())],
+  );
 }
+
+const FULL_PASS_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export async function decryptDatabase(pool: Pool): Promise<void> {
   if (!(await verifyKey(pool).catch((e) => { throw e; }))) return; // never encrypted, or already done
   await widenColumns(pool);
   const converted = await convertAll(pool, 'decrypt');
-  await pool.query(`DELETE FROM encryption_meta WHERE name = ?`, [KEY_CHECK]);
+  await pool.query(`DELETE FROM encryption_meta WHERE name = ? OR name LIKE 'converted:%'`, [KEY_CHECK]);
   console.info(`[db] decrypted ${converted} row(s)`);
 }
 
