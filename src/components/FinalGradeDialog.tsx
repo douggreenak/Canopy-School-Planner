@@ -143,9 +143,11 @@ export default function FinalGradeDialog({ open, onClose, currentGrade, classNam
                 min={0}
                 max={100}
                 step={1}
-                valueLabelDisplay="auto"
+                // The bubble above the thumb shows the resulting class grade, not the exam score.
+                valueLabelDisplay="on"
+                valueLabelFormat={() => `${projected.toFixed(1)}% ${baseLetter(projected)}`}
                 aria-label="Final exam score"
-                sx={{ mx: 1, width: 'calc(100% - 16px)' }}
+                sx={{ mx: 1, mt: 4, width: 'calc(100% - 16px)', '& .MuiSlider-valueLabel': { borderRadius: 1, fontWeight: 600, whiteSpace: 'nowrap' } }}
               />
             </Box>
           )}
