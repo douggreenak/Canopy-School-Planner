@@ -955,33 +955,107 @@ export async function scrapePowerSchool(
     // page only renders the default school's classes. Every other tab is a
     // plain link to home.html?schoolid=N — visit each and scrape it the same
     // way. A school with no assignments just yields classes with none.
+    type SchoolTab = { label: string; href: string; selected: boolean };
+    const discoverTabs = (): Promise<SchoolTab[]> => page!.evaluate(() => {
+      const out: { label: string; href: string; selected: boolean }[] = [];
+      const seen = new Set<string>();
+      const links = document.querySelectorAll<HTMLAnchorElement>(
+        'ul.tabs a, #nav-secondary a, ul[role="tablist"] a, a[role="tab"], a[href*="home.html"][href*="schoolid="]'
+      );
+      links.forEach((a) => {
+        const raw = a.getAttribute('href') || '';
+        const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        const selected = a.getAttribute('aria-selected') === 'true' || !!a.closest('li.selected');
+        const isHome = /home\.html/i.test(raw) && /schoolid=/i.test(raw) && !/showdropped/i.test(raw);
+        if (!selected && !isHome) return;
+        if (!selected && /^(#|javascript:)/i.test(raw)) return;
+        const href = selected && (!raw || raw.startsWith('#')) ? '' : a.href;
+        const key = `${label}|${href}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({ label, href, selected });
+      });
+      return out;
+    });
+    // Last resort when a tab's class table has no scores.html links at all:
+    // the "Attendance By Class" rows (tr#ccid_…) still list every course.
+    const extractFromAttendanceRows = () => page!.evaluate(() => {
+      const out: { name: string; teacher: string; teacherEmail: string; room: string; period: number; expression: string }[] = [];
+      document.querySelectorAll<HTMLTableRowElement>('tr[id^="ccid_"]').forEach((row) => {
+        const cells = Array.from(row.querySelectorAll<HTMLTableCellElement>('td'));
+        const courseCell = cells.find((td) => td.querySelector('a[href^="mailto:"]'));
+        if (!courseCell) return;
+        const clone = courseCell.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('a, .display-flex, em').forEach((n) => n.remove());
+        const name = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!name) return;
+        const expression = (cells[0]?.textContent || '').replace(/\s+/g, ' ').trim();
+        const pm = expression.match(/^(\d+)/);
+        const mail = courseCell.querySelector<HTMLAnchorElement>('a[href^="mailto:"]');
+        const room = (courseCell.textContent || '').match(/Rm:\s*([A-Za-z0-9\-.]+)/i)?.[1] ?? '';
+        out.push({
+          name, teacher: (mail?.textContent || '').replace(/^Email\s+/i, '').trim(),
+          teacherEmail: (mail?.getAttribute('href') || '').replace(/^mailto:/i, '').split('?')[0],
+          room, period: pm ? parseInt(pm[1], 10) : 0, expression,
+        });
+      });
+      return out;
+    });
+
     if (rawClasses.length > 0 && extractClassesFn && /\/guardian\/home\.html/.test(classesPageUrl)) {
       try {
-        const otherTabs = await page.evaluate(() => {
-          const out: { label: string; href: string }[] = [];
-          const links = document.querySelectorAll<HTMLAnchorElement>('ul.tabs a[role="tab"], #nav-secondary a');
-          links.forEach((a) => {
-            const raw = a.getAttribute('href') || '';
-            if (!raw || raw === '#' || !/schoolid=/i.test(raw)) return;
-            out.push({ label: (a.textContent || '').replace(/\s+/g, ' ').trim(), href: a.href });
-          });
-          return out;
-        });
+        // The classes page may have been reached via a different school than the
+        // one the tab strip is on, so re-read the strip from the page itself.
+        await page.goto(classesPageUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+        const allTabs = await discoverTabs();
+        const defaultTab = allTabs.find((t) => t.selected);
+        const otherTabs = allTabs.filter((t) => !t.selected && t.href);
+        log.push(`School tabs: ${allTabs.length === 0 ? 'none found' : allTabs.map((t) => `"${t.label}"${t.selected ? ' (current)' : ''}`).join(', ')}`);
         const seenTabs = new Set<string>();
         for (const tab of otherTabs) {
-          const schoolId = /schoolid=([^&#]+)/i.exec(tab.href)?.[1];
-          if (!schoolId || seenTabs.has(schoolId)) continue;
+          const schoolId = /schoolid=([^&#]+)/i.exec(tab.href)?.[1] ?? tab.href;
+          if (seenTabs.has(schoolId)) continue;
           seenTabs.add(schoolId);
           try {
-            await page.goto(tab.href, { waitUntil: 'domcontentloaded', timeout: 20000 });
-            const tabClasses = await page.evaluate(extractClassesFn);
-            log.push(`Found ${tabClasses.length} classes on school tab "${tab.label}" (schoolid=${schoolId})`);
+            let tabClasses: RawClass[] = [];
+            // One retry: a slow or half-rendered tab page shouldn't silently drop a whole school.
+            for (let attempt = 1; attempt <= 2 && tabClasses.length === 0; attempt++) {
+              await page.goto(tab.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+              tabClasses = await page.evaluate(extractClassesFn);
+              if (tabClasses.length === 0 && attempt === 1) await delay(1500);
+            }
+            if (tabClasses.length === 0) {
+              const fallback = await extractFromAttendanceRows();
+              tabClasses = fallback.map((c) => ({
+                ...c, termFrns: [],
+                sourceId: `${c.name.toLowerCase()}||${c.period}`,
+              }));
+              log.push(`School tab "${tab.label}": no grade links, found ${tabClasses.length} classes from the attendance table`);
+            }
+            log.push(`Found ${tabClasses.length} classes on school tab "${tab.label}" (${schoolId})`);
+            if (tabClasses.length === 0) {
+              const diag = await page.evaluate(() => ({
+                url: location.href,
+                tables: document.querySelectorAll('table').length,
+                scores: document.querySelectorAll('a[href*="scores.html"]').length,
+                text: (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 200),
+              }));
+              log.push(`WARNING: school tab "${tab.label}" returned no classes — ${JSON.stringify(diag)}`);
+            }
             // Same course name + period can exist at two schools, so keep the
             // sourceId distinct for every school but the default one.
             for (const c of tabClasses) rawClasses.push({ ...c, sourceId: `${c.sourceId}||school:${schoolId}` });
           } catch (err) {
             log.push(`Could not read school tab "${tab.label}": ${(err as Error).message}`);
           }
+        }
+        // Switching tabs switches the session's current school, and the
+        // schedule page that is read next follows it — go back to the school we started on.
+        if (seenTabs.size > 0 && defaultTab) {
+          try {
+            const back = (await discoverTabs()).find((t) => !t.selected && t.label === defaultTab.label);
+            if (back) await page.goto(back.href, { waitUntil: 'domcontentloaded', timeout: 20000 });
+          } catch { /* best effort */ }
         }
       } catch (err) {
         log.push(`School tab discovery failed: ${(err as Error).message}`);
