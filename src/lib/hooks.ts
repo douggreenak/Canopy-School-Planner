@@ -7,8 +7,8 @@ import type { KeyboardEvent } from 'react';
 import type { SchoolClass, Homework, Exam, Task, ScheduleDisruption, GradeHistoryEntry, SyncLogEntry, AppSettings } from '@/types';
 
 // Global state to deduplicate ongoing requests and provide a basic cache.
-const ongoingRequests = new Map<string, Promise<any>>();
-const globalCache = new Map<string, { data: any; timestamp: number }>();
+const ongoingRequests = new Map<string, Promise<unknown>>();
+const globalCache = new Map<string, { data: unknown; timestamp: number }>();
 const CACHE_TTL = 5_000; // 5 seconds
 
 // Background refresh cadence — keeps every page's data current without a
@@ -83,7 +83,7 @@ function ensureGlobalListeners() {
 }
 
 function getSnapshot<T>(url: string): T | null {
-  return globalCache.get(url)?.data ?? null;
+  return (globalCache.get(url)?.data as T | undefined) ?? null;
 }
 
 /**
@@ -237,12 +237,12 @@ async function fetchWithDeduplication<T>(url: string, forceRefresh = false): Pro
   if (!forceRefresh) {
     const cached = globalCache.get(url);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      return cached.data;
+      return cached.data as T;
     }
   }
 
   if (ongoingRequests.has(url)) {
-    return ongoingRequests.get(url);
+    return ongoingRequests.get(url) as Promise<T>;
   }
 
   const requestPromise = fetch(url)

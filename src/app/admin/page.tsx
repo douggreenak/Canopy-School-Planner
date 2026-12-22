@@ -56,6 +56,7 @@ export default function AdminPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [loadedAt] = useState(() => Date.now()); // "active in the last 7 days" is relative to page load
 
   const loadStats = () =>
     fetch('/api/admin/stats')
@@ -213,7 +214,7 @@ export default function AdminPage() {
                   const registeredAt = new Date(u.registeredAt).toLocaleDateString();
                   const lastActive = u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleDateString() : null;
                   const isRecent = u.lastActiveAt
-                    ? Date.now() - new Date(u.lastActiveAt).getTime() < 7 * 24 * 60 * 60 * 1000
+                    ? loadedAt - new Date(u.lastActiveAt).getTime() < 7 * 24 * 60 * 60 * 1000
                     : false;
                   return (
                     <Box

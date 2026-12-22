@@ -1315,7 +1315,7 @@ export async function scrapePowerSchool(
                 // innerText reflects rendered text and often matches what
                 // users see in the browser. Fallback to textContent when
                 // innerText is empty.
-                let txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
                 if (txt) return txt;
                 // Check common accessible attributes
                 const attrs = ['aria-label', 'title', 'alt', 'data-tooltip', 'data-title'];
@@ -1397,6 +1397,7 @@ export async function scrapePowerSchool(
             // schedule matrix. Some PowerSchool skins bury the matrix among
             // many incidental tables; instead of accepting the first plausible
             // match we compute a small heuristic score and pick the top table.
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any -- scraped table heuristics, run inside the page
             let bestTableInfo: any = null;
             let bestTableScore = 0;
             for (const t of tables) {
@@ -1580,8 +1581,8 @@ export async function scrapePowerSchool(
                 debug_headerTexts = bestTableInfo.sample.map((s: string) => s);
                 debug_headerStartIdx = bestTableInfo.headerStartIdx.slice();
                 debug_totalCols = bestTableInfo.totalCols;
-                debug_candidateIdxs = (bestTableInfo.candidate || []).map((c: any) => c.idx);
-                debug_candidateDays = (bestTableInfo.candidate || []).map((c: any) => c.days);
+                debug_candidateIdxs = (bestTableInfo.candidate || []).map((c: { idx: number }) => c.idx);
+                debug_candidateDays = (bestTableInfo.candidate || []).map((c: { days: number[] }) => c.days);
                 debug_tableIndex = tables.indexOf(target as HTMLTableElement);
               }
             }

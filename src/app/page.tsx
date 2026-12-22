@@ -98,7 +98,7 @@ export default function Dashboard() {
       days: [1, 2, 3, 4, 5],
       semester: '',
       dayTimes: dt,
-    } as any;
+    };
     return [...base, lunchClass];
   }, [classes, lunchTimes]);
 
