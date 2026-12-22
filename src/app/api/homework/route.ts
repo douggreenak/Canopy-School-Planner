@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     return Response.json(homework);
   } catch {
     console.error('GET /api/homework failed');
-    return Response.json([], { status: 200 });
+    return Response.json({ error: 'Could not load data.' }, { status: 500 });
   }
 }
 

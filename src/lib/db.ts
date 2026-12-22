@@ -71,6 +71,11 @@ export function isDbUnavailable(e: unknown): boolean {
   return err.cause ? isDbUnavailable(err.cause) : false;
 }
 
+/** Cheap reachability check, over the same pool (and TLS settings) as everything else. */
+export async function pingDatabase(): Promise<void> {
+  await getDb().query('SELECT 1');
+}
+
 async function rawQuery<T extends RowDataPacket>(
   sql: string,
   params: unknown[] = [],

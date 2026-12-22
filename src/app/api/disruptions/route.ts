@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     );
   } catch {
     console.error('GET /api/disruptions failed');
-    return Response.json([], { status: 200 });
+    return Response.json({ error: 'Could not load data.' }, { status: 500 });
   }
 }
 

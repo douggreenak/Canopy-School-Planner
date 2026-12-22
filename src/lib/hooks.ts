@@ -283,7 +283,9 @@ export function useFetch<T>(url: string) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (cached !== null) setData(cached);
+    if (cached === null) return;
+    setData(cached);
+    setLoading(false); // a later poll can succeed after the first load failed
   }, [cached]);
 
   const refetch = useCallback(async (forceRefresh = false): Promise<T> => {
@@ -303,7 +305,8 @@ export function useFetch<T>(url: string) {
     }
   }, [url]);
 
-  useEffect(() => { if (cached === null) refetch(); }, [refetch, cached]);
+  // The failure is already in `error`; the poll retries.
+  useEffect(() => { if (cached === null) refetch().catch(() => {}); }, [refetch, cached]);
 
   const mutate = useCallback((next: T | null | ((prev: T | null) => T | null)) => {
     setData((prev) => {

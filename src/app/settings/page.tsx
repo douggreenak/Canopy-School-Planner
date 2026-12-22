@@ -561,7 +561,7 @@ function SettingsInner() {
         setSyncing(null);
       }
       if (lathropMode) {
-        const freshClasses: SchoolClass[] = await fetch('/api/classes').then((r) => r.json()).catch(() => []);
+        const freshClasses: SchoolClass[] = await fetch('/api/classes').then((r) => (r.ok ? r.json() : [])).catch(() => []);
         await applyLathropSchedule(freshClasses);
       }
     } else if (data.status === 'error') {

@@ -45,7 +45,7 @@ export async function GET(request: Request) {
     const settings = await getSettings(userId);
     return Response.json(settings);
   } catch {
-    return Response.json({}, { status: 200 });
+    return Response.json({ error: 'Could not load data.' }, { status: 500 });
   }
 }
 

@@ -11,6 +11,6 @@ export async function GET(request: NextRequest) {
     return Response.json(entries);
   } catch {
     console.error('GET /api/grade-history failed');
-    return Response.json([], { status: 200 });
+    return Response.json({ error: 'Could not load data.' }, { status: 500 });
   }
 }

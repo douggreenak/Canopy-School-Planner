@@ -1,4 +1,4 @@
-import mysql from 'mysql2/promise';
+import { pingDatabase } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 
 type CacheEntry = { at: number; ok: boolean; error?: string };
@@ -20,9 +20,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const pool = mysql.createPool(process.env.DATABASE_URL ?? '');
-    await pool.query('SELECT 1');
-    await pool.end();
+    await pingDatabase();
     cache = { at: Date.now(), ok: true };
     return Response.json({ ok: true });
   } catch {
