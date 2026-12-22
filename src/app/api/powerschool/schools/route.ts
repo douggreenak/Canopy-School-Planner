@@ -5,10 +5,12 @@ import {
   addSchoolAccount,
   updateSchoolAccount,
   deleteSchoolAccount,
-  replaceSchoolAccountData,
+  tryAcquireSyncLock,
+  releaseSyncLock,
 } from '@/lib/db';
+import { v4 as uuid } from 'uuid';
+import { runSchoolSync } from '@/lib/powerschoolSync';
 import { getSessionUserId } from '@/lib/auth';
-import { scrapePowerSchool } from '@/lib/powerschool';
 import { checkPowerSchoolUrl } from '@/lib/safeUrl';
 import { savedPasswordApplies, REENTER_PASSWORD } from '@/lib/savedPassword';
 import { browserLaunchWait, TOO_MANY_LAUNCHES } from '@/lib/rateLimit';
@@ -27,7 +29,7 @@ export async function GET(request: NextRequest) {
   if (!userId) return unauth();
   const accounts = await getSchoolAccounts(userId);
   // Never ship the password to the client.
-  return Response.json(accounts.map(({ id, schoolName, url, username }) => ({ id, schoolName, url, username })));
+  return Response.json(accounts.map(({ id, schoolName, url, username, lastStatus, lastSyncedAt }) => ({ id, schoolName, url, username, lastStatus, lastSyncedAt })));
 }
 
 export async function POST(request: NextRequest) {
@@ -44,15 +46,17 @@ export async function POST(request: NextRequest) {
 
     if (browserLaunchWait(userId)) return Response.json({ error: TOO_MANY_LAUNCHES }, { status: 429 });
 
-    // Fires in the background like the primary sync (after()) — see
-    // replaceSchoolAccountData's doc comment for why this uses a simpler
-    // replace-in-place sync rather than the primary path's diffing.
+    // Runs in the background like the primary sync (after()); the result is
+    // recorded on the school, which the client polls.
+    const syncId = uuid();
+    if (!(await tryAcquireSyncLock(userId, syncId))) {
+      return Response.json({ error: 'Another sync is running. Try again when it finishes.' }, { status: 409 });
+    }
     after(async () => {
       try {
-        const result = await scrapePowerSchool({ url: account.url, username: account.username, password: account.password });
-        await replaceSchoolAccountData(userId, account.schoolName, result.classes, result.assignments);
-      } catch {
-        console.error('[PowerSchool sync] additional-school sync failed');
+        await runSchoolSync(userId, account, syncId);
+      } finally {
+        await releaseSyncLock(userId, syncId);
       }
     });
     return Response.json({ success: true, status: 'running' });

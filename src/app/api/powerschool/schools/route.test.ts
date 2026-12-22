@@ -15,11 +15,12 @@ vi.mock('@/lib/db', () => ({
   addSchoolAccount: vi.fn(),
   updateSchoolAccount: vi.fn(),
   deleteSchoolAccount: vi.fn(),
-  replaceSchoolAccountData: vi.fn(),
+  tryAcquireSyncLock: vi.fn(),
+  releaseSyncLock: vi.fn(),
 }));
 
-vi.mock('@/lib/powerschool', () => ({
-  scrapePowerSchool: vi.fn(),
+vi.mock('@/lib/powerschoolSync', () => ({
+  runSchoolSync: vi.fn(),
 }));
 
 const { GET } = await import('./route');

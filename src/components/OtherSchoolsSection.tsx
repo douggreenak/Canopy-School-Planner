@@ -31,6 +31,15 @@ interface SchoolAccountSummary {
   schoolName: string;
   url: string;
   username: string;
+  lastStatus?: 'success' | 'error' | 'rejected';
+  lastSyncedAt?: number;
+}
+
+function syncSummary(a: SchoolAccountSummary): string {
+  if (!a.lastSyncedAt) return 'Not synced yet';
+  const when = new Date(a.lastSyncedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  if (a.lastStatus === 'rejected') return `Password rejected ${when}. Remove this school and add it again.`;
+  return a.lastStatus === 'error' ? `Sync failed ${when}` : `Synced ${when}`;
 }
 
 function useSchoolAccounts() {
@@ -48,6 +57,7 @@ export default function OtherSchoolsSection() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<SchoolAccountSummary | null>(null);
 
   const resetForm = () => setForm({ schoolName: '', url: '', username: '', password: '' });
@@ -73,15 +83,20 @@ export default function OtherSchoolsSection() {
 
   const handleSync = async (id: string) => {
     setSyncingId(id);
+    setSyncError('');
+    const before = accounts?.find((a) => a.id === id)?.lastSyncedAt;
     try {
       await apiPost('/api/powerschool/schools', { action: 'sync', id });
-      // The scrape runs in the background (same pattern as the primary
-      // sync) — there's no fine-grained status to poll for a secondary
-      // school, so just give it a reasonable window before refetching.
-      setTimeout(() => { refetch(); setSyncingId(null); }, 15000);
+      // The scrape runs in the background; wait for the school's result.
+      for (let i = 0; i < 100; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const fresh = await refetch(true);
+        if (fresh.find((a) => a.id === id)?.lastSyncedAt !== before) break;
+      }
     } catch {
-      setSyncingId(null);
+      setSyncError('Could not sync right now. Another sync may be running.');
     }
+    setSyncingId(null);
   };
 
   const handleDelete = async () => {
@@ -108,6 +123,8 @@ export default function OtherSchoolsSection() {
           If you take classes at more than one school — each with its own PowerSchool login — add the extra ones here. Your main PowerSchool login above is unaffected.
         </Typography>
 
+        {syncError && <Typography variant="body2" color="error" sx={{ mb: 1 }}>{syncError}</Typography>}
+
         {!loading && accounts && accounts.length > 0 && (
           <List dense sx={{ mb: 2 }}>
             {accounts.map((a) => (
@@ -125,7 +142,7 @@ export default function OtherSchoolsSection() {
                   </Box>
                 }
               >
-                <ListItemText primary={a.schoolName} secondary={a.username} />
+                <ListItemText primary={a.schoolName} secondary={`${a.username} · ${syncSummary(a)}`} />
               </ListItem>
             ))}
           </List>

@@ -16,11 +16,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/db', () => ({
+  initializeDatabase: vi.fn(),
   getUsersWithAutoSyncEnabled: mocks.getUsersWithAutoSyncEnabled,
   getPowerSchoolCredentials: mocks.getPowerSchoolCredentials,
   getSyncStatus: mocks.getSyncStatus,
 }));
 vi.mock('@/lib/powerschoolSync', () => ({
+  syncAdditionalSchools: vi.fn(),
   startPowerSchoolSync: mocks.startPowerSchoolSync,
   runPowerSchoolSync: mocks.runPowerSchoolSync,
 }));

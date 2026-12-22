@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
+import type { Browser } from 'puppeteer-core';
 import { createHash, timingSafeEqual } from 'crypto';
-import { getUsersWithAutoSyncEnabled, getPowerSchoolCredentials, getSyncStatus } from '@/lib/db';
-import { runPowerSchoolSync, startPowerSchoolSync } from '@/lib/powerschoolSync';
+import { initializeDatabase, getUsersWithAutoSyncEnabled, getPowerSchoolCredentials, getSyncStatus } from '@/lib/db';
+import { runPowerSchoolSync, startPowerSchoolSync, syncAdditionalSchools } from '@/lib/powerschoolSync';
 import { launchBrowser } from '@/lib/powerschool';
 
 // Leaves a margin under vercel.json's maxDuration:280 for this route so the
@@ -43,6 +44,28 @@ function secretsMatch(a: string, b: string): boolean {
 
 export const dynamic = 'force-dynamic';
 
+/** The user's main PowerSchool login; false when it was skipped. */
+async function syncPrimary(userId: string, browser: Browser | undefined): Promise<boolean> {
+  // A saved login PowerSchool already rejected stays skipped (instead of
+  // adding another failed login every day — districts can lock accounts after
+  // repeated bad attempts) until the student re-saves their password, which
+  // clears this failed status (see /api/setup).
+  const lastStatus = await getSyncStatus(userId);
+  if (lastStatus?.status === 'error' && /login failed|invalid (username|password)|incorrect (username|password)/i.test(lastStatus.error ?? '')) {
+    return false;
+  }
+  const creds = await getPowerSchoolCredentials(userId);
+  if (!creds.url || !creds.username || !creds.password) return false;
+
+  // Atomic per-user lock — skips a user already mid-sync (manual or a prior
+  // cron tick) instead of racing it.
+  const syncId = await startPowerSchoolSync(userId);
+  if (!syncId) return false;
+
+  await runPowerSchoolSync(userId, creds, syncId, browser);
+  return true;
+}
+
 export async function GET(request: NextRequest) {
   const authHeader = request.headers.get('authorization') ?? '';
 
@@ -69,6 +92,7 @@ export async function GET(request: NextRequest) {
   }
 
   const startedAt = Date.now();
+  await initializeDatabase(); // a fresh deploy may not have upgraded the schema yet
   const userIds = await getUsersWithAutoSyncEnabled();
   const fired: string[] = [];
   const skipped: string[] = [];
@@ -95,32 +119,17 @@ export async function GET(request: NextRequest) {
 
       const userId = userIds[i];
 
-      // A saved login PowerSchool already rejected stays skipped (instead of
-      // adding another failed login every day — districts can lock accounts
-      // after repeated bad attempts) until the student re-saves their
-      // password, which clears this failed status (see /api/setup).
-      const lastStatus = await getSyncStatus(userId);
-      if (lastStatus?.status === 'error' && /login failed|invalid (username|password)|incorrect (username|password)/i.test(lastStatus.error ?? '')) {
-        skipped.push(userId);
-        continue;
-      }
-
-      // If an earlier user's scrape crashed the shared browser, start a fresh
-      // one rather than failing everyone after them.
+      // If an earlier scrape crashed the shared browser, start a fresh one
+      // rather than failing everyone after it.
       if (browser && browser.connected === false) {
         console.warn('[PowerSchool cron] shared browser died — relaunching');
         browser = await launchBrowser();
       }
-      const creds = await getPowerSchoolCredentials(userId);
-      if (!creds.url || !creds.username || !creds.password) { skipped.push(userId); continue; }
 
-      // Atomic per-user lock — skips a user already mid-sync (manual or a
-      // prior cron tick) instead of racing it.
-      const syncId = await startPowerSchoolSync(userId);
-      if (!syncId) { skipped.push(userId); continue; }
+      if (await syncPrimary(userId, browser ?? undefined)) fired.push(userId);
+      else skipped.push(userId);
 
-      await runPowerSchoolSync(userId, creds, syncId, browser ?? undefined);
-      fired.push(userId);
+      await syncAdditionalSchools(userId, startedAt + SAFETY_DEADLINE_MS, browser ?? undefined);
     }
   } finally {
     await browser?.close().catch(() => {});

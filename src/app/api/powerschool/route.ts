@@ -48,6 +48,11 @@ export async function POST(request: NextRequest) {
     // Another sync (manual or scheduled) is already running for this user —
     // don't start a second one racing it; point the client at the one in flight.
     const existing = await getSyncStatus(userId);
+    if (existing?.status !== 'running') {
+      // Something else holds the lock (another school, or a backup import), so
+      // there is no run to watch: the last status would look like this one.
+      return Response.json({ success: false, error: 'Another sync is running. Try again when it finishes.' }, { status: 409 });
+    }
     return Response.json({ success: true, syncId: existing?.syncId ?? '', status: 'running', alreadyRunning: true });
   }
 

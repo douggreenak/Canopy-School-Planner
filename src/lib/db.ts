@@ -230,7 +230,7 @@ export function initializeDatabase(): Promise<void> {
 async function initializeOnce(): Promise<void> {
   const mode = dataMode();
   if (mode === 'off') {
-    await createSchema();
+    await ensureSchema();
     await assertNotEncrypted(getDb());
     return;
   }
@@ -240,7 +240,7 @@ async function initializeOnce(): Promise<void> {
     const [rows] = await lock.query<RowDataPacket[]>(`SELECT GET_LOCK(CONCAT(DATABASE(), ':canopy_init'), 120) AS got`);
     if (Number(rows[0]?.got) !== 1) throw new Error('Timed out waiting for database setup on another instance.');
     try {
-      await createSchema();
+      await ensureSchema();
       if (mode === 'on') await encryptDatabase(getDb());
       else await decryptDatabase(getDb());
     } finally {
@@ -255,6 +255,22 @@ export async function getEncryptionStatus(): Promise<{ enabled: boolean; encrypt
   await ensureReady();
   if (dataMode() === 'off') return { enabled: false, encrypted: 0, plaintext: 0 };
   return { enabled: dataMode() === 'on', ...(await countEncryption(getDb())) };
+}
+
+/**
+ * Skip the dozens of schema statements when this build has already applied
+ * them. The marker is a hash of the schema code, so editing it re-runs it.
+ */
+async function ensureSchema(): Promise<void> {
+  const source = `${createSchema}${backfillSyncLogTimezone}`;
+  const marker = `schema_${crypto.createHash('sha256').update(source).digest('hex').slice(0, 32)}`;
+  try {
+    if ((await rawQuery(`SELECT 1 FROM schema_migrations WHERE name = ?`, [marker])).length > 0) return;
+  } catch (e) {
+    if ((e as { code?: string }).code !== 'ER_NO_SUCH_TABLE') throw e;
+  }
+  await createSchema(); // also creates schema_migrations
+  await rawExecute(`INSERT IGNORE INTO schema_migrations (name) VALUES (?)`, [marker]);
 }
 
 async function createSchema(): Promise<void> {
@@ -529,6 +545,8 @@ async function createSchema(): Promise<void> {
     )
   `);
   await createIndexIfMissing('idx_school_accounts_user', 'school_accounts', 'user_id');
+  await addColumnIfMissing('school_accounts', 'last_status', 'VARCHAR(20)');
+  await addColumnIfMissing('school_accounts', 'last_synced_at', 'BIGINT'); // epoch ms
 
   // Which school a class/task belongs to — NULL means "the user's one
   // (primary) school", matching every row that existed before this feature.
@@ -1660,6 +1678,13 @@ export interface SchoolAccount {
   url: string;
   username: string;
   password: string;
+  /** 'rejected' = PowerSchool refused the password; scheduled sync stops trying. */
+  lastStatus?: 'success' | 'error' | 'rejected';
+  lastSyncedAt?: number;
+}
+
+export async function setSchoolSyncResult(userId: string, id: string, status: NonNullable<SchoolAccount['lastStatus']>): Promise<void> {
+  await execute(`UPDATE school_accounts SET last_status = ?, last_synced_at = ? WHERE id = ? AND user_id = ?`, [status, Date.now(), id, userId]);
 }
 
 export async function getSchoolAccounts(userId: string): Promise<SchoolAccount[]> {
@@ -1677,6 +1702,8 @@ export async function getSchoolAccounts(userId: string): Promise<SchoolAccount[]
       if (!raw) return '';
       try { return decryptCredential(raw); } catch { return ''; }
     })(),
+    lastStatus: (r.last_status as SchoolAccount['lastStatus']) || undefined,
+    lastSyncedAt: r.last_synced_at ? Number(r.last_synced_at) : undefined,
   }));
 }
 
@@ -1719,7 +1746,7 @@ export async function updateSchoolAccount(
   }
   if (password) {
     await execute(
-      `UPDATE school_accounts SET school_name = ?, url = ?, username = ?, password = ? WHERE id = ? AND user_id = ?`,
+      `UPDATE school_accounts SET school_name = ?, url = ?, username = ?, password = ?, last_status = NULL WHERE id = ? AND user_id = ?`,
       [s('school_name', schoolName), s('url', url), s('username', encryptField(username)), s('password', encryptCredential(password)), id, userId],
     );
   } else {

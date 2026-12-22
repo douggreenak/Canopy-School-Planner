@@ -25,6 +25,10 @@ import {
   releaseSyncLock,
   runWrites,
   type Write,
+  getSchoolAccounts,
+  replaceSchoolAccountData,
+  setSchoolSyncResult,
+  type SchoolAccount,
 } from '@/lib/db';
 
 // A browser crash, dropped connection or navigation timeout is worth one more
@@ -244,6 +248,51 @@ async function logSyncFailure(userId: string, syncId: string, message: string): 
     changeType: 'error',
     detail: message,
   }]).catch(() => {});
+}
+
+/**
+ * One additional school: scrape, merge, and record how it went on the school
+ * and in the Sync Log. The caller holds the user's sync lock. Never throws.
+ */
+export async function runSchoolSync(userId: string, account: SchoolAccount, syncId: string, sharedBrowser?: Browser): Promise<void> {
+  try {
+    const result = await scrapeWithRetry(account, sharedBrowser);
+    if (result.classes.length === 0) throw new Error('no classes found');
+    const { classCount, homeworkCount } = await replaceSchoolAccountData(userId, account.schoolName, result.classes, result.assignments);
+    await setSchoolSyncResult(userId, account.id, 'success');
+    await addSyncLogEntries(userId, [{
+      syncId, entityType: 'sync', entityId: syncId, changeType: 'none',
+      label: `${account.schoolName} synced`,
+      detail: `${classCount} classes, ${homeworkCount} assignments checked.`,
+    }]);
+  } catch (error) {
+    const message = safeSyncError(error);
+    console.error('[PowerSchool sync] additional school failed', { reason: message });
+    const rejected = /login failed/i.test(message);
+    await setSchoolSyncResult(userId, account.id, rejected ? 'rejected' : 'error').catch(() => {});
+    await logSyncFailure(userId, syncId, `${account.schoolName}: ${message}`);
+  }
+}
+
+/** Scheduled sync of a user's additional schools, one at a time, until `deadline`. Never throws. */
+export async function syncAdditionalSchools(userId: string, deadline: number, sharedBrowser?: Browser): Promise<void> {
+  try {
+    // A rejected password is not retried: repeated failures can lock the account.
+    const accounts = (await getSchoolAccounts(userId)).filter((a) => a.password && a.lastStatus !== 'rejected');
+    if (accounts.length === 0) return;
+    const syncId = uuid();
+    if (!(await tryAcquireSyncLock(userId, syncId))) return;
+    try {
+      for (const account of accounts) {
+        if (Date.now() > deadline) break;
+        await runSchoolSync(userId, account, syncId, sharedBrowser);
+      }
+    } finally {
+      await releaseSyncLock(userId, syncId);
+    }
+  } catch {
+    console.error('[PowerSchool sync] additional schools could not be synced');
+  }
 }
 
 /**

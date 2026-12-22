@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   tryAcquireSyncLock: vi.fn(),
   releaseSyncLock: vi.fn(),
   runWrites: vi.fn(),
+  getSchoolAccounts: vi.fn(),
+  replaceSchoolAccountData: vi.fn(),
+  setSchoolSyncResult: vi.fn(),
   clearStaleSyncErrors: vi.fn(),
   purgeSyncLog: vi.fn(),
 }));
@@ -39,6 +42,9 @@ vi.mock('@/lib/db', () => ({
   tryAcquireSyncLock: mocks.tryAcquireSyncLock,
   releaseSyncLock: mocks.releaseSyncLock,
   runWrites: mocks.runWrites,
+  getSchoolAccounts: mocks.getSchoolAccounts,
+  replaceSchoolAccountData: mocks.replaceSchoolAccountData,
+  setSchoolSyncResult: mocks.setSchoolSyncResult,
   clearStaleSyncErrors: mocks.clearStaleSyncErrors,
   purgeSyncLog: mocks.purgeSyncLog,
 }));
@@ -62,6 +68,8 @@ beforeEach(() => {
   mocks.setSetting.mockResolvedValue(undefined);
   mocks.addSyncLogEntries.mockResolvedValue(undefined);
   mocks.releaseSyncLock.mockResolvedValue(undefined);
+  mocks.setSchoolSyncResult.mockResolvedValue(undefined);
+  mocks.addSyncLogEntries.mockResolvedValue(undefined);
   mocks.clearStaleSyncErrors.mockResolvedValue(undefined);
   mocks.purgeSyncLog.mockResolvedValue(undefined);
   // Lathrop Mode off by default in these tests — its own behavior is
@@ -244,5 +252,22 @@ describe('runPowerSchoolSync — Lathrop Mode auto-apply', () => {
     await runPowerSchoolSync('user1', CREDS, 'sync1');
 
     expect(mocks.setSyncStatus).toHaveBeenCalledWith('user1', expect.objectContaining({ status: 'success' }));
+  });
+});
+
+describe('additional school sync', () => {
+  const account = { id: 'a1', schoolName: 'Second', url: 'https://s.example.org', username: 'u', password: 'p' };
+
+  it('records a rejected password so the scheduled sync stops retrying it', async () => {
+    mocks.scrapePowerSchool.mockRejectedValue(new Error('PowerSchool login failed: bad password'));
+    const { runSchoolSync } = await import('./powerschoolSync');
+    await runSchoolSync('user1', account, 'sync1');
+    expect(mocks.setSchoolSyncResult).toHaveBeenCalledWith('user1', 'a1', 'rejected');
+
+    mocks.scrapePowerSchool.mockClear();
+    mocks.getSchoolAccounts.mockResolvedValue([{ ...account, lastStatus: 'rejected' }]);
+    const { syncAdditionalSchools } = await import('./powerschoolSync');
+    await syncAdditionalSchools('user1', Date.now() + 1000);
+    expect(mocks.scrapePowerSchool).not.toHaveBeenCalled();
   });
 });
