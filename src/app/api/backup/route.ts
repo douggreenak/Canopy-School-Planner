@@ -80,7 +80,7 @@ export async function POST(request: Request) {
       try {
         await replaceAccountData(userId, backup, { powerschoolPassword: psPassword || undefined, schoolPasswords });
       } finally {
-        await releaseSyncLock(userId);
+        await releaseSyncLock(userId, lockId);
       }
       return Response.json({
         success: true,

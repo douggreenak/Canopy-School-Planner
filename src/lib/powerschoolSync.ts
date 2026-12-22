@@ -23,6 +23,8 @@ import {
   updateClass,
   tryAcquireSyncLock,
   releaseSyncLock,
+  runWrites,
+  type Write,
 } from '@/lib/db';
 
 // A browser crash, dropped connection or navigation timeout is worth one more
@@ -76,7 +78,7 @@ export async function runPowerSchoolSync(userId: string, creds: PowerSchoolCreds
   } finally {
     // Always release, however the sync ended, so the next sync (manual or
     // scheduled) isn't blocked by this one forever.
-    await releaseSyncLock(userId);
+    await releaseSyncLock(userId, syncId);
   }
 }
 
@@ -98,7 +100,9 @@ async function runPowerSchoolSyncInner(userId: string, creds: PowerSchoolCreds, 
       return;
     }
 
-    const classStats = await syncClassesFromSource('powerschool', result.classes, userId, syncId);
+    // Classes and assignments commit together, so a failure leaves neither half-done.
+    const writes: Write[] = [];
+    const classStats = await syncClassesFromSource('powerschool', result.classes, userId, syncId, { into: writes });
     result.log.push(`Classes: ${classStats.added} added, ${classStats.updated} updated, ${classStats.removed} removed`);
 
     const matrixByClassId: Record<string, { days: number[]; startTime?: string; endTime?: string } | undefined> = {};
@@ -114,7 +118,8 @@ async function runPowerSchoolSyncInner(userId: string, creds: PowerSchoolCreds, 
       classId: classStats.idMap.get(a.classId) ?? a.classId,
     }));
 
-    const hwStats = await syncHomeworkFromSource('powerschool', remappedAssignments, userId, syncId);
+    const hwStats = await syncHomeworkFromSource('powerschool', remappedAssignments, userId, syncId, { into: writes });
+    await runWrites(writes);
     result.log.push(`Assignments: ${hwStats.added} added, ${hwStats.updated} updated, ${hwStats.removed} removed`);
 
     // Lathrop Mode's bell schedule is applied here — server-side, after

@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   updateClass: vi.fn(),
   tryAcquireSyncLock: vi.fn(),
   releaseSyncLock: vi.fn(),
+  runWrites: vi.fn(),
   clearStaleSyncErrors: vi.fn(),
   purgeSyncLog: vi.fn(),
 }));
@@ -37,6 +38,7 @@ vi.mock('@/lib/db', () => ({
   updateClass: mocks.updateClass,
   tryAcquireSyncLock: mocks.tryAcquireSyncLock,
   releaseSyncLock: mocks.releaseSyncLock,
+  runWrites: mocks.runWrites,
   clearStaleSyncErrors: mocks.clearStaleSyncErrors,
   purgeSyncLog: mocks.purgeSyncLog,
 }));
@@ -140,7 +142,7 @@ describe('runPowerSchoolSync', () => {
 
     await runPowerSchoolSync('user1', CREDS, 'sync1');
 
-    expect(mocks.releaseSyncLock).toHaveBeenCalledWith('user1');
+    expect(mocks.releaseSyncLock).toHaveBeenCalledWith('user1', expect.any(String));
     expect(mocks.setSyncStatus).toHaveBeenCalledWith('user1', expect.objectContaining({ status: 'error' }));
   });
 

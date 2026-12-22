@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   getSyncStatus: vi.fn(),
   tryAcquireSyncLock: vi.fn(),
   releaseSyncLock: vi.fn(),
+  runWrites: vi.fn(),
   setSyncStatus: vi.fn(),
   scrapePowerSchool: vi.fn(),
   closeBrowser: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('@/lib/db', () => ({
   getSyncStatus: mocks.getSyncStatus,
   tryAcquireSyncLock: mocks.tryAcquireSyncLock,
   releaseSyncLock: mocks.releaseSyncLock,
+  runWrites: mocks.runWrites,
   setSyncStatus: mocks.setSyncStatus,
   syncClassesFromSource: mocks.syncClassesFromSource,
   syncHomeworkFromSource: mocks.syncHomeworkFromSource,
@@ -134,7 +136,7 @@ describe('scheduled PowerSchool sync with demo data', () => {
     expect(mocks.statuses.map(({ status }) => status)).toEqual(['running', 'success']);
     expect(mocks.statuses.every(({ userId }) => userId === 'demo-user')).toBe(true);
     expect(mocks.setSetting).toHaveBeenCalledWith('lastSyncAt', expect.any(String), 'demo-user');
-    expect(mocks.releaseSyncLock).toHaveBeenCalledWith('demo-user');
+    expect(mocks.releaseSyncLock).toHaveBeenCalledWith('demo-user', expect.any(String));
     expect(mocks.closeBrowser).toHaveBeenCalledOnce();
   });
 

@@ -126,14 +126,30 @@ const sealer = (table: string, userId: string) => (column: string, value: unknow
 
 const compareText = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' });
 
-// Batched writes: run each query sequentially (mysql2 pools handle concurrency
-// efficiently; no complex transaction batching API is needed here).
-async function runBatchedWrites(
-  writes: Array<{ sql: string; params: unknown[] }>,
-): Promise<void> {
-  for (const w of writes) {
-    await execute(w.sql, w.params);
+export type Write = { sql: string; params: unknown[] };
+
+/** Run writes in one transaction: all of them land, or none do. */
+export async function runWrites(writes: Write[]): Promise<void> {
+  if (writes.length === 0) return;
+  await ensureReady();
+  const connection = await getDb().getConnection();
+  try {
+    await connection.beginTransaction();
+    for (const w of writes) {
+      await connection.execute(w.sql, w.params as ExecuteValues[]);
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
+}
+
+/** True when a sync would write back exactly what is already stored. */
+function unchanged<T extends object>(before: T, after: T, keys: (keyof T)[]): boolean {
+  return keys.every((k) => JSON.stringify(before[k] ?? '') === JSON.stringify(after[k] ?? ''));
 }
 
 // Build a MySQL IN-clause placeholder string and matching params array.
@@ -1085,7 +1101,7 @@ export async function getClasses(userId: string): Promise<SchoolClass[]> {
 /** Persists the user's drag-to-reorder result on the Classes page — orderedIds must be that user's full class list. */
 export async function setClassOrder(userId: string, orderedIds: string[]): Promise<void> {
   if (orderedIds.length === 0) return;
-  await runBatchedWrites(
+  await runWrites(
     orderedIds.map((id, index) => ({
       sql: `UPDATE classes SET sort_order = ? WHERE id = ? AND user_id = ?`,
       params: [index, id, userId],
@@ -1411,7 +1427,7 @@ export async function setSetting(key: string, value: string, userId: string): Pr
 export async function setSettingsBatch(entries: [string, string][], userId: string): Promise<void> {
   await ensureReady();
   if (entries.length === 0) return;
-  await runBatchedWrites(
+  await runWrites(
     entries.map(([key, value]) => ({
       sql: `INSERT INTO settings (user_id, \`key\`, value) VALUES (?, ?, ?)
             ON DUPLICATE KEY UPDATE value = VALUES(value)`,
@@ -1614,7 +1630,7 @@ export async function setPowerSchoolCredentials(
   const s = (v: string) => seal(v, 'settings', 'value', userId);
   const upsertSql = `INSERT INTO settings (user_id, \`key\`, value) VALUES (?, ?, ?)
                      ON DUPLICATE KEY UPDATE value = VALUES(value)`;
-  await runBatchedWrites([
+  await runWrites([
     { sql: upsertSql, params: [userId, 'powerschoolUrl', s(url)] },
     { sql: upsertSql, params: [userId, 'powerschoolUsername', s(encryptField(username))] },
     { sql: upsertSql, params: [userId, 'powerschoolPassword', s(encryptCredential(password))] },
@@ -1687,6 +1703,15 @@ export async function updateSchoolAccount(
 ): Promise<void> {
   await ensureReady();
   const s = sealer('school_accounts', userId);
+  // Classes are tied to a school by name, so a rename has to carry them along.
+  const previous = (await getSchoolAccounts(userId)).find((a) => a.id === id);
+  if (previous && previous.schoolName !== schoolName) {
+    const tagged = (await getClasses(userId)).filter((c) => c.schoolName && compareText(c.schoolName, previous.schoolName) === 0);
+    await runWrites(tagged.map((c) => ({
+      sql: `UPDATE classes SET school_name = ? WHERE id = ? AND user_id = ?`,
+      params: [seal(schoolName, 'classes', 'school_name', userId), c.id, userId],
+    })));
+  }
   if (password) {
     await execute(
       `UPDATE school_accounts SET school_name = ?, url = ?, username = ?, password = ? WHERE id = ? AND user_id = ?`,
@@ -1708,16 +1733,10 @@ export async function deleteSchoolAccount(userId: string, id: string): Promise<v
 }
 
 /**
- * A deliberately simple replace-in-place sync for an ADDITIONAL school's
- * classes/homework: every class/homework row this account previously synced
- * (source='powerschool' AND school_name = this account's name) is replaced
- * wholesale with what was just scraped, rather than running through the
- * primary path's add/update/remove diffing and change log. That diffing
- * (syncClassesFromSource/syncHomeworkFromSource) is deliberately NOT reused
- * here — threading a second school through its merge/dedup logic would risk
- * the one sync path every user depends on, for a feature only a minority
- * need. The trade-off: a secondary school's sync log/history is coarser
- * (no per-field change tracking) than the primary school's.
+ * Sync for an ADDITIONAL school. Merges through the same code as the primary
+ * login, scoped to this school's name, so what the student changed (checked-off
+ * items, colours, meeting times) survives. A scrape that found nothing leaves
+ * the stored data alone.
  */
 export async function replaceSchoolAccountData(
   userId: string,
@@ -1725,33 +1744,16 @@ export async function replaceSchoolAccountData(
   classes: SchoolClass[],
   homework: Homework[],
 ): Promise<{ classCount: number; homeworkCount: number }> {
-  const oldRows = await query<RowDataPacket>(
-    `SELECT id, school_name FROM classes WHERE user_id = ? AND source = 'powerschool'`,
-    [userId],
-  );
-  // Matched here because school_name is encrypted. Case-insensitive, as the SQL comparison was.
-  const oldIds = oldRows
-    .filter((r) => compareText(unseal((r.school_name as string) ?? '', 'classes', 'school_name', userId), schoolName) === 0)
-    .map((r) => r.id as string);
-  if (oldIds.length > 0) {
-    const { clause, params } = inClause(oldIds);
-    await execute(`DELETE FROM homework WHERE class_id ${clause} AND user_id = ?`, [...params, userId]);
-    await execute(`DELETE FROM classes WHERE id ${clause} AND user_id = ?`, [...params, userId]);
-  }
-
-  const idRemap = new Map<string, string>();
-  for (const cls of classes) {
-    const newId = uuid();
-    idRemap.set(cls.id, newId);
-    await addClass({ ...cls, id: newId, source: 'powerschool', schoolName }, userId);
-  }
-  for (const hw of homework) {
-    const classId = idRemap.get(hw.classId);
-    if (!classId) continue;
-    await addHomework({ ...hw, id: uuid(), classId, source: 'powerschool' }, userId);
-  }
-
-  return { classCount: classes.length, homeworkCount: homework.length };
+  if (classes.length === 0) return { classCount: 0, homeworkCount: 0 };
+  const scope = { school: schoolName, into: [] as Write[] };
+  const { idMap } = await syncClassesFromSource('powerschool', classes, userId, '', scope);
+  const mapped = homework.flatMap((h) => {
+    const classId = idMap.get(h.classId);
+    return classId ? [{ ...h, classId }] : [];
+  });
+  if (mapped.length > 0) await syncHomeworkFromSource('powerschool', mapped, userId, '', scope);
+  await runWrites(scope.into);
+  return { classCount: classes.length, homeworkCount: mapped.length };
 }
 
 // ---- Grade sandbox (pretend grades) ----
@@ -2032,7 +2034,7 @@ export async function addGradeHistoryEntries(
   if (entries.length === 0) return;
   await ensureReady();
   const s = sealer('grade_history', userId);
-  await runBatchedWrites(
+  await runWrites(
     entries.map((e) => ({
       sql: `INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester) VALUES (?, ?, ?, ?, ?, ?)`,
       params: [uuid(), userId, e.classId, s('grade_percent', e.gradePercent), s('letter', e.letter), s('semester', e.semester)],
@@ -2069,7 +2071,7 @@ export async function addSyncLogEntries(
   const occurredAt = new Date();
   await ensureReady();
   const s = sealer('sync_log', userId);
-  await runBatchedWrites(
+  await runWrites(
     entries.map((e) => ({
       sql: `INSERT INTO sync_log (id, user_id, sync_id, entity_type, entity_id, class_id, label, change_type, detail, occurred_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2147,11 +2149,10 @@ export async function tryAcquireSyncLock(userId: string, syncId: string): Promis
     return true;
   } catch {
     // PK conflict — someone already holds the lock. Reclaim if stale.
-    const staleCutoff = new Date(Date.now() - LOCK_STALE_MINUTES * 60_000)
-      .toISOString().slice(0, 19).replace('T', ' ');
+    // Age is measured on the database's clock, which also stamped acquired_at.
     await execute(
-      `DELETE FROM powerschool_sync_lock WHERE user_id = ? AND acquired_at < ?`,
-      [userId, staleCutoff],
+      `DELETE FROM powerschool_sync_lock WHERE user_id = ? AND acquired_at < NOW() - INTERVAL ? MINUTE`,
+      [userId, LOCK_STALE_MINUTES],
     ).catch(() => {});
     try {
       await execute(
@@ -2165,9 +2166,9 @@ export async function tryAcquireSyncLock(userId: string, syncId: string): Promis
   }
 }
 
-/** Releases the per-user sync lock — call when a sync reaches a terminal state (success or error). */
-export async function releaseSyncLock(userId: string): Promise<void> {
-  await execute(`DELETE FROM powerschool_sync_lock WHERE user_id = ?`, [userId]).catch(() => {});
+/** Releases the sync lock, but only if this sync still holds it. */
+export async function releaseSyncLock(userId: string, syncId: string): Promise<void> {
+  await execute(`DELETE FROM powerschool_sync_lock WHERE user_id = ? AND sync_id = ?`, [userId, syncId]).catch(() => {});
 }
 
 // ISO strings ("...T10:00:00.000Z") are rejected by strict MySQL 8 for DATETIME
@@ -2280,11 +2281,24 @@ export async function getArchivedClasses(userId: string): Promise<ArchivedClass[
   })).sort((a, b) => compareText(b.schoolYear, a.schoolYear) || a.period - b.period);
 }
 
+export interface SyncOptions {
+  /** Name of the additional school being synced; omit for the primary login. */
+  school?: string;
+  /** Collect the writes here instead of running them, to commit them together with runWrites. */
+  into?: Write[];
+}
+
+/** Whether a class with this school tag belongs to the sync described by `school`. */
+function inSchool(tag: string | undefined, school: string | undefined): boolean {
+  return school ? !!tag && compareText(tag, school) === 0 : !tag;
+}
+
 export async function syncClassesFromSource(
   source: 'powerschool' | 'classroom',
   incoming: SchoolClass[],
   userId: string,
   syncId: string = '',
+  options: SyncOptions = {},
 ): Promise<{ added: number; updated: number; removed: number; idMap: Map<string, string>; logEntries: Omit<SyncLogEntry, 'id' | 'occurredAt'>[] }> {
   await ensureReady();
   const s = sealer('classes', userId);
@@ -2295,7 +2309,10 @@ export async function syncClassesFromSource(
     `SELECT * FROM classes WHERE user_id = ?`,
     [userId],
   );
-  const all = allRows.map((r) => dbToClass(openRow('classes', r as Record<string, unknown>, userId)));
+  // Only this school's classes: one login's sync must never touch another's.
+  const all = allRows
+    .map((r) => dbToClass(openRow('classes', r as Record<string, unknown>, userId)))
+    .filter((c) => inSchool(c.schoolName, options.school));
 
   const fromSource = all.filter((c) => c.source === source);
   const bySourceId = new Map<string, SchoolClass>();
@@ -2362,31 +2379,33 @@ export async function syncClassesFromSource(
           });
         }
 
-        writeQueries.push({
-          sql: `UPDATE classes SET
-                  name = ?, teacher = ?, room = ?, color = ?, period = ?,
-                  start_time = ?, end_time = ?, days = ?, day_times = ?,
-                  semester = ?, source = ?, source_id = ?, grade = ?,
-                  grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?
-                WHERE id = ? AND user_id = ?`,
-          params: [
-            s('name', merged.name), s('teacher', merged.teacher), s('room', merged.room), merged.color, s('period', merged.period),
-            s('start_time', merged.startTime), s('end_time', merged.endTime), s('days', JSON.stringify(merged.days)),
-            s('day_times', merged.dayTimes ? JSON.stringify(merged.dayTimes) : null),
-            s('semester', merged.semester), merged.source ?? null, s('source_id', merged.sourceId), s('grade', merged.grade),
-            s('grade_percent', merged.gradePercent),
-            s('category_weights', merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null),
-            merged.weightSource ?? null, merged.isAp ?? false ? 1 : 0,
-            merged.id, userId,
-          ],
-        });
+        if (!unchanged(prior, merged, ['name', 'teacher', 'room', 'color', 'period', 'startTime', 'endTime', 'days', 'dayTimes', 'semester', 'source', 'sourceId', 'grade', 'gradePercent', 'categoryWeights', 'weightSource', 'isAp'])) {
+          writeQueries.push({
+            sql: `UPDATE classes SET
+                    name = ?, teacher = ?, room = ?, color = ?, period = ?,
+                    start_time = ?, end_time = ?, days = ?, day_times = ?,
+                    semester = ?, source = ?, source_id = ?, grade = ?,
+                    grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?
+                  WHERE id = ? AND user_id = ?`,
+            params: [
+              s('name', merged.name), s('teacher', merged.teacher), s('room', merged.room), merged.color, s('period', merged.period),
+              s('start_time', merged.startTime), s('end_time', merged.endTime), s('days', JSON.stringify(merged.days)),
+              s('day_times', merged.dayTimes ? JSON.stringify(merged.dayTimes) : null),
+              s('semester', merged.semester), merged.source ?? null, s('source_id', merged.sourceId), s('grade', merged.grade),
+              s('grade_percent', merged.gradePercent),
+              s('category_weights', merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null),
+              merged.weightSource ?? null, merged.isAp ?? false ? 1 : 0,
+              merged.id, userId,
+            ],
+          });
+        }
         idMap.set(cls.id, prior.id);
         keptIds.add(prior.id);
         updated++;
       } else {
         writeQueries.push({
-          sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           params: [
             cls.id, userId, s('name', cls.name), s('teacher', cls.teacher), s('room', cls.room), cls.color, s('period', cls.period),
             s('start_time', cls.startTime), s('end_time', cls.endTime), s('days', JSON.stringify(cls.days)),
@@ -2394,7 +2413,7 @@ export async function syncClassesFromSource(
             s('semester', cls.semester), source, s('source_id', cls.sourceId),
             s('grade', cls.grade), s('grade_percent', cls.gradePercent),
             s('category_weights', cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null),
-            cls.weightSource ?? null, cls.isAp ?? detectApFromName(cls.name) ? 1 : 0,
+            cls.weightSource ?? null, cls.isAp ?? detectApFromName(cls.name) ? 1 : 0, s('school_name', options.school),
           ],
         });
         idMap.set(cls.id, cls.id);
@@ -2431,7 +2450,8 @@ export async function syncClassesFromSource(
       const { clause, params } = inClause(toDeleteIds);
       writeQueries.push({ sql: `DELETE FROM classes WHERE id ${clause} AND user_id = ?`, params: [...params, userId] });
     }
-    await runBatchedWrites(writeQueries);
+    if (options.into) options.into.push(...writeQueries);
+    else await runWrites(writeQueries);
     return { added, updated, removed: toDeleteIds.length, idMap, logEntries };
   }
 
@@ -2527,7 +2547,7 @@ export async function syncClassesFromSource(
     const { clause, params } = inClause(toDelete);
     writeQueries.push({ sql: `DELETE FROM classes WHERE id ${clause} AND user_id = ?`, params: [...params, userId] });
   }
-  await runBatchedWrites(writeQueries);
+  await runWrites(writeQueries);
   return { added, updated, removed: toDelete.length, idMap, logEntries };
 }
 
@@ -2536,6 +2556,7 @@ export async function syncHomeworkFromSource(
   incoming: Homework[],
   userId: string,
   syncId: string = '',
+  options: SyncOptions = {},
 ): Promise<{ added: number; updated: number; removed: number; logEntries: Omit<SyncLogEntry, 'id' | 'occurredAt'>[] }> {
   await ensureReady();
   const s = sealer('homework', userId);
@@ -2556,7 +2577,13 @@ export async function syncHomeworkFromSource(
       [source, userId],
     );
   }
-  const existing = existingRows.map((r) => dbToHomework(openRow('homework', r as Record<string, unknown>, userId)));
+  const classRows = await query<RowDataPacket>(`SELECT id, school_name FROM classes WHERE user_id = ?`, [userId]);
+  const otherSchools = new Set(classRows
+    .filter((r) => !inSchool(unseal((r.school_name as string) ?? '', 'classes', 'school_name', userId) || undefined, options.school))
+    .map((r) => r.id as string));
+  const existing = existingRows
+    .filter((r) => !otherSchools.has(r.class_id as string))
+    .map((r) => dbToHomework(openRow('homework', r as Record<string, unknown>, userId)));
 
   const bySourceId = new Map<string, Homework>();
   for (const hw of existing) {
@@ -2603,23 +2630,25 @@ export async function syncHomeworkFromSource(
         }
       }
 
-      writeQueries.push({
-        sql: `UPDATE homework SET
-                class_id = ?, title = ?, description = ?, due_date = ?,
-                completed = ?, priority = ?,
-                source = ?, source_id = ?,
-                score = ?, category = ?, flags = ?, teacher_note = ?,
-                score_percent = ?
-              WHERE id = ? AND user_id = ?`,
-        params: [
-          merged.classId, s('title', merged.title), s('description', merged.description), s('due_date', merged.dueDate),
-          merged.completed ? 1 : 0, merged.priority,
-          merged.source, s('source_id', merged.sourceId),
-          s('score', merged.score), s('category', merged.category), s('flags', merged.flags),
-          s('teacher_note', merged.teacherNote), s('score_percent', merged.scorePercent),
-          merged.id, userId,
-        ],
-      });
+      if (!unchanged(prior, merged, ['classId', 'title', 'description', 'dueDate', 'completed', 'priority', 'source', 'sourceId', 'score', 'category', 'flags', 'teacherNote', 'scorePercent'])) {
+        writeQueries.push({
+          sql: `UPDATE homework SET
+                  class_id = ?, title = ?, description = ?, due_date = ?,
+                  completed = ?, priority = ?,
+                  source = ?, source_id = ?,
+                  score = ?, category = ?, flags = ?, teacher_note = ?,
+                  score_percent = ?
+                WHERE id = ? AND user_id = ?`,
+          params: [
+            merged.classId, s('title', merged.title), s('description', merged.description), s('due_date', merged.dueDate),
+            merged.completed ? 1 : 0, merged.priority,
+            merged.source, s('source_id', merged.sourceId),
+            s('score', merged.score), s('category', merged.category), s('flags', merged.flags),
+            s('teacher_note', merged.teacherNote), s('score_percent', merged.scorePercent),
+            merged.id, userId,
+          ],
+        });
+      }
       keptIds.add(prior.id);
       updated++;
     } else {
@@ -2649,6 +2678,7 @@ export async function syncHomeworkFromSource(
     const { clause, params } = inClause(toDelete);
     writeQueries.push({ sql: `DELETE FROM homework WHERE id ${clause} AND user_id = ?`, params: [...params, userId] });
   }
-  await runBatchedWrites(writeQueries);
+  if (options.into) options.into.push(...writeQueries);
+  else await runWrites(writeQueries);
   return { added, updated, removed: toDelete.length, logEntries };
 }
