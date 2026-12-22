@@ -10,6 +10,8 @@ import {
 import { getSessionUserId } from '@/lib/auth';
 import { scrapePowerSchool } from '@/lib/powerschool';
 import { checkPowerSchoolUrl } from '@/lib/safeUrl';
+import { savedPasswordApplies, REENTER_PASSWORD } from '@/lib/savedPassword';
+import { browserLaunchWait, TOO_MANY_LAUNCHES } from '@/lib/rateLimit';
 
 // Manages ADDITIONAL schools beyond a user's primary PowerSchool login (see
 // /api/powerschool and /api/setup for that one, untouched). Secondary to
@@ -39,6 +41,8 @@ export async function POST(request: NextRequest) {
     const accounts = await getSchoolAccounts(userId);
     const account = accounts.find((a) => a.id === id);
     if (!account) return Response.json({ error: 'Unknown school' }, { status: 404 });
+
+    if (browserLaunchWait(userId)) return Response.json({ error: TOO_MANY_LAUNCHES }, { status: 429 });
 
     // Fires in the background like the primary sync (after()) — see
     // replaceSchoolAccountData's doc comment for why this uses a simpler
@@ -73,6 +77,12 @@ export async function PUT(request: NextRequest) {
   }
   const urlCheck = checkPowerSchoolUrl(url);
   if (!urlCheck.ok) return Response.json({ error: urlCheck.error }, { status: 400 });
+  if (!password) {
+    const saved = (await getSchoolAccounts(userId)).find((a) => a.id === id);
+    if (!saved || !savedPasswordApplies(saved, url, username)) {
+      return Response.json({ error: REENTER_PASSWORD }, { status: 400 });
+    }
+  }
   await updateSchoolAccount(userId, id, schoolName, url, username, password || '');
   return Response.json({ success: true });
 }

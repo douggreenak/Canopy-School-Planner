@@ -3,6 +3,8 @@ import { getPowerSchoolCredentials } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import { verifyPowerSchoolLogin } from '@/lib/powerschool';
 import { checkPowerSchoolUrl } from '@/lib/safeUrl';
+import { savedPasswordApplies, REENTER_PASSWORD } from '@/lib/savedPassword';
+import { browserLaunchWait, TOO_MANY_LAUNCHES } from '@/lib/rateLimit';
 
 // Fast credential check (login only — no scraping) for the onboarding wizard's
 // PowerSchool step: catches a mistyped username/password in a few seconds
@@ -25,6 +27,11 @@ export async function POST(request: NextRequest) {
 
   const urlCheck = checkPowerSchoolUrl(url);
   if (!urlCheck.ok) return Response.json({ ok: false, error: urlCheck.error }, { status: 400 });
+
+  if (!body.password && !savedPasswordApplies(saved, url, username)) {
+    return Response.json({ ok: false, error: REENTER_PASSWORD }, { status: 400 });
+  }
+  if (browserLaunchWait(userId)) return Response.json({ ok: false, error: TOO_MANY_LAUNCHES }, { status: 429 });
 
   try {
     const result = await verifyPowerSchoolLogin({ url, username, password });

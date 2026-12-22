@@ -3,6 +3,8 @@ import { after } from 'next/server';
 import { getPowerSchoolCredentials, getSyncStatus } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import { checkPowerSchoolUrl } from '@/lib/safeUrl';
+import { savedPasswordApplies, REENTER_PASSWORD } from '@/lib/savedPassword';
+import { browserLaunchWait, TOO_MANY_LAUNCHES } from '@/lib/rateLimit';
 import { runPowerSchoolSync, startPowerSchoolSync } from '@/lib/powerschoolSync';
 
 // Kicks off a sync and returns immediately (syncId + status:'running') — the
@@ -35,6 +37,11 @@ export async function POST(request: NextRequest) {
 
   const urlCheck = checkPowerSchoolUrl(url);
   if (!urlCheck.ok) return Response.json({ success: false, error: urlCheck.error }, { status: 400 });
+
+  if (!body?.password && !savedPasswordApplies(saved, url, username)) {
+    return Response.json({ success: false, error: REENTER_PASSWORD }, { status: 400 });
+  }
+  if (browserLaunchWait(userId)) return Response.json({ success: false, error: TOO_MANY_LAUNCHES }, { status: 429 });
 
   const syncId = await startPowerSchoolSync(userId);
   if (!syncId) {

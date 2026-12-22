@@ -25,3 +25,10 @@ describe('checkPowerSchoolUrl', () => {
     expect(checkPowerSchoolUrl(42).ok).toBe(false);
   });
 });
+
+describe('trailing-dot hostnames', () => {
+  it('are rejected', () => {
+    expect(checkPowerSchoolUrl('https://localhost.').ok).toBe(false);
+    expect(checkPowerSchoolUrl('https://metadata.google.internal.').ok).toBe(false);
+  });
+});

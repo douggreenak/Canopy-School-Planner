@@ -26,3 +26,10 @@ export function peek(key: string, max: number, windowMs: number): number {
 }
 
 export function resetRateLimits() { hits.clear(); }
+
+/** Cap on the requests that start a browser on the server, shared by all of them. */
+export function browserLaunchWait(userId: string): number {
+  return hit(`browser:${userId}`, 10, 10 * 60 * 1000);
+}
+
+export const TOO_MANY_LAUNCHES = 'Too many PowerSchool requests. Please wait a few minutes and try again.';

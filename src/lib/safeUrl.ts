@@ -8,9 +8,9 @@
 // the sync log / error messages (SSRF). Real PowerSchool portals are always
 // public HTTPS hostnames, so we require exactly that.
 //
-// Note: this validates the literal hostname. A public DNS name that resolves
-// to a private address is not caught here — block that at the network layer
-// (egress firewall) if you self-host the sync runner on a private network.
+// Note: this validates the literal hostname. publicHost.ts checks what it
+// resolves to; neither covers redirects or DNS rebinding, so still restrict
+// egress if you self-host the sync runner on a private network.
 // ============================================================
 
 export type PowerSchoolUrlCheck = { ok: true; origin: string } | { ok: false; error: string };
@@ -33,7 +33,7 @@ export function checkPowerSchoolUrl(raw: unknown): PowerSchoolUrlCheck {
   if (u.protocol !== 'https:') return { ok: false, error: 'The PowerSchool URL must start with https://.' };
   if (u.username || u.password) return { ok: false, error: 'The PowerSchool URL must not contain a username or password.' };
   const host = u.hostname.toLowerCase();
-  if (!host.includes('.') || host === 'localhost' || isIpLiteral(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
+  if (!host.includes('.') || host.endsWith('.') || host === 'localhost' || isIpLiteral(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
     return { ok: false, error: 'The PowerSchool URL must be a public school website address, not an IP address or internal host.' };
   }
   return { ok: true, origin: u.origin };
