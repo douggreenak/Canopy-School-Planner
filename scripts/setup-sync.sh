@@ -258,23 +258,23 @@ main() {
   if command -v node >/dev/null 2>&1; then
     local node_ver
     node_ver="$(node -v | sed 's/v//' | cut -d'.' -f1)"
-    if [ "$node_ver" -ge 18 ]; then
+    if [ "$node_ver" -ge 22 ]; then
       log_success "Node.js is installed ($(node -v))."
       node_ok=true
     else
-      log_warn "Node.js is installed but version $(node -v) is older than v18."
+      log_warn "Node.js is installed but version $(node -v) is older than v22."
     fi
   fi
 
   if [ "$node_ok" = false ]; then
-    if prompt_yes_no "Install Node.js 20 LTS via NodeSource?" "y"; then
+    if prompt_yes_no "Install Node.js 22 LTS via NodeSource?" "y"; then
       log_info "Adding NodeSource repository..."
-      curl -fsSL https://deb.nodesource.com/setup_20.x | $SUDO -E bash -
+      curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO -E bash -
       log_info "Installing nodejs..."
       $SUDO apt-get update && $SUDO apt-get install -y nodejs
       log_success "Node.js $(node -v) installed successfully."
     else
-      log_error "Node.js v18+ is required to run the local sync."
+      log_error "Node.js v22+ is required to run the local sync."
       exit 1
     fi
   fi

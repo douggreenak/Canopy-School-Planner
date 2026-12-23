@@ -64,7 +64,7 @@ function findLocalChrome(): string | null {
 // files in from @sparticuz/chromium, the same version as chromium-min). The
 // GitHub release is only a fallback for a build that left them out.
 const BUNDLED_CHROMIUM = join(process.cwd(), 'node_modules/@sparticuz/chromium/bin');
-const CHROMIUM_PACK_URL = 'https://github.com/Sparticuz/chromium/releases/download/v148.0.0/chromium-v148.0.0-pack.x64.tar';
+const CHROMIUM_PACK_URL = 'https://github.com/Sparticuz/chromium/releases/download/v158.0.1/chromium-v158.0.1-pack.x64.tar';
 
 export async function serverlessChromiumPath(): Promise<string> {
   if (existsSync(join(BUNDLED_CHROMIUM, 'chromium.br'))) {
@@ -146,6 +146,12 @@ function normalizeTimeTo24(input?: string | null): string | undefined {
   }
   if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return undefined;
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+// Waits for the page to finish loading whatever it asked for, but never longer
+// than `maxMs` — a page that polls in the background is simply given that long.
+async function settle(page: Page, maxMs: number, idleTime = 150): Promise<void> {
+  await page.waitForNetworkIdle({ idleTime, timeout: maxMs }).catch(() => {});
 }
 
 // Small delay helper used instead of page.waitForTimeout which may not
@@ -1049,7 +1055,7 @@ export async function scrapePowerSchool(
             for (let attempt = 1; attempt <= 2 && tabClasses.length === 0; attempt++) {
               await page.goto(tab.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
               tabClasses = await page.evaluate(extractClassesFn);
-              if (tabClasses.length === 0 && attempt === 1) await delay(1500);
+              if (tabClasses.length === 0 && attempt === 1) await delay(1500); // a retry pause, not a load wait
             }
             if (tabClasses.length === 0) {
               const fallback = await extractFromAttendanceRows();
@@ -1185,10 +1191,9 @@ export async function scrapePowerSchool(
         });
 
           if (switchedToWeek) {
-            // Give the UI a moment to render the week matrix after the click.
-            // Some skins hydrate slowly; increase the delay so the matrix has
-            // time to populate before parsing.
-            await delay(1600);
+            // Let the week matrix load before parsing it (some skins fill it in
+            // with a request after the click).
+            await settle(page, 1600, 500);
             log.push('Switched My Schedule to Week View');
           } else {
             log.push('Week View toggle not found; continuing with current My Schedule view');
@@ -1239,8 +1244,7 @@ export async function scrapePowerSchool(
             return false;
           });
            if (toggled) {
-             // allow UI to update. Increase the delay for slow renderers.
-             await delay(1600);
+             await settle(page, 1600, 500);
              log.push(`Toggled Week View in frame: ${frame.url().slice(0, 120)}`);
            }
         } catch (err) {
@@ -2407,7 +2411,7 @@ export async function scrapePowerSchool(
           // bail out or grab the wrong one. We use a waitForFunction that
           // scans for a table whose header row mentions both a date-ish
           // column AND an assignment-ish column.
-          const tableSignal = await Promise.race([
+          await Promise.race([
             page.waitForFunction(() => {
               const tbls = Array.from(document.querySelectorAll('table'));
               return tbls.some((t) => {
@@ -2418,15 +2422,10 @@ export async function scrapePowerSchool(
               });
             }, { timeout: 12000 }),
             page.waitForSelector('.scoresTable, [id^="scoresTable"], [class*="assignment"], [class*="Assignment"]', { timeout: 12000 }),
-          ]).then(() => true).catch(() => false);
-          // Settle delay in case of additional async hydration. The real
-          // table already confirmed present above, so this only needs to be
-          // long enough for any trailing XHR fill-in — 500ms only when we
-          // timed out above and the page may still be mid-load; a confirmed
-          // hit needs much less. This alone was costing ~0.5s × every term
-          // page visited (often 10+ per sync) for no benefit in the common
-          // case, which is real Vercel function-duration cost.
-          await new Promise((r) => setTimeout(r, tableSignal ? 150 : 500));
+          ]).catch(() => null);
+          // The assignments often arrive by a follow-up request, after the table
+          // itself is on screen; wait for that too.
+          await settle(page, 500);
         } catch {
           log.push(`    · could not load ${t.term || t.termType} page`);
           continue;
@@ -2508,7 +2507,7 @@ export async function scrapePowerSchool(
                 page.waitForSelector('table', { timeout: 8000 }),
                 page.waitForSelector('.scoresTable, [id^="scoresTable"], [class*="assignment"], [class*="Assignment"]', { timeout: 8000 }),
               ]).catch(() => null);
-              await new Promise((r) => setTimeout(r, 500));
+              await settle(page, 500);
             } catch { continue; }
             const { assignments: scraped, diagnostic } = await scrapeAssignmentsFromPage(page);
             log.push(`    · fallback ${t.term || t.termType}: ${scraped.length} parsed — ${diagnostic}`);

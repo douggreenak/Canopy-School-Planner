@@ -32,7 +32,7 @@ The setup wizard walks you through everything step-by-step in your terminal:
 ```
 
 1. **Locates/Clones Workspace**: Auto-detects existing directory or clones into `/srv/school-planner`.
-2. **Checks Dependencies**: Verifies Node.js v20 LTS and installs Chromium with required headless rendering libraries (`libnss3`, `libasound2`, fonts).
+2. **Checks Dependencies**: Verifies Node.js v22 or newer and installs Chromium with required headless rendering libraries (`libnss3`, `libasound2`, fonts).
 3. **Installs Packages**: Runs `npm install` (including `tsx`).
 4. **Configures Secrets (`.env`)**: Prompts for `DATABASE_URL` and `CREDENTIAL_KEY` (with masked input and option to generate keys). Sets permissions to `600`.
 5. **Connection & Sync Test**: Tests live scraper connection and database writes before activating.

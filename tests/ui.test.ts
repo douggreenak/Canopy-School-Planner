@@ -49,7 +49,7 @@ describe('sign in through the real form', () => {
     await page.type('input[type="password"]', 'definitely-wrong-pw');
     await clickButton(page, 'Sign In');
     await waitForText(page, 'Invalid username or password');
-    await page.click('input[type="password"]', { clickCount: 3 });
+    await page.click('input[type="password"]', { count: 3 });
     await page.keyboard.press('Backspace');
     await page.type('input[type="password"]', s.password);
     await clickButton(page, 'Sign In');
