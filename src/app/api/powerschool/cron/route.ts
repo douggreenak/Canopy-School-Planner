@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import type { Browser } from 'puppeteer-core';
 import { createHash, timingSafeEqual } from 'crypto';
 import { initializeDatabase, getUsersWithAutoSyncEnabled, getPowerSchoolCredentials, getSyncStatus } from '@/lib/db';
-import { runPowerSchoolSync, startPowerSchoolSync, syncAdditionalSchools } from '@/lib/powerschoolSync';
+import { runPowerSchoolSync, startPowerSchoolSync, syncAdditionalSchools, SYNCED_RECENTLY_MS } from '@/lib/powerschoolSync';
 import { launchBrowser } from '@/lib/powerschool';
 
 // Leaves a margin under vercel.json's maxDuration:280 for this route so the
@@ -12,9 +12,9 @@ import { launchBrowser } from '@/lib/powerschool';
 // stale-lock cleanup in tryAcquireSyncLock reclaims it on some later attempt.
 const SAFETY_DEADLINE_MS = 250_000;
 
-// Scheduled PowerSchool sync — one daily Vercel Cron invocation processes
-// every user who has auto-sync enabled. The fixed 12:00 UTC schedule is
-// around 4 AM in Alaska during daylight time and 3 AM during standard time.
+// Scheduled PowerSchool sync for every user who has auto-sync enabled. Vercel
+// Cron calls it at 12:00, 13:00 and 14:00 UTC (from about 3-4 AM in Alaska):
+// each run picks up whoever the earlier ones didn't reach.
 //
 // Vercel's cron delivery is best-effort (can skip or occasionally double-
 // fire a tick) and this handler may match several users at once, so it's
@@ -54,6 +54,7 @@ async function syncPrimary(userId: string, browser: Browser | undefined): Promis
   if (lastStatus?.status === 'error' && /login failed|invalid (username|password)|incorrect (username|password)/i.test(lastStatus.error ?? '')) {
     return false;
   }
+  if (lastStatus?.finishedAt && Date.now() - Date.parse(lastStatus.finishedAt) < SYNCED_RECENTLY_MS) return false;
   const creds = await getPowerSchoolCredentials(userId);
   if (!creds.url || !creds.username || !creds.password) return false;
 

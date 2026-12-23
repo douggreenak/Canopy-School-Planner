@@ -274,11 +274,20 @@ export async function runSchoolSync(userId: string, account: SchoolAccount, sync
   }
 }
 
+/**
+ * The cron runs several times each morning to reach everyone; anything synced
+ * this recently (by an earlier run, or by hand) is left alone.
+ */
+export const SYNCED_RECENTLY_MS = 4 * 60 * 60 * 1000;
+
 /** Scheduled sync of a user's additional schools, one at a time, until `deadline`. Never throws. */
 export async function syncAdditionalSchools(userId: string, deadline: number, sharedBrowser?: Browser): Promise<void> {
   try {
     // A rejected password is not retried: repeated failures can lock the account.
-    const accounts = (await getSchoolAccounts(userId)).filter((a) => a.password && a.lastStatus !== 'rejected');
+    const accounts = (await getSchoolAccounts(userId)).filter((a) => (
+      a.password && a.lastStatus !== 'rejected'
+      && !(a.lastSyncedAt && Date.now() - a.lastSyncedAt < SYNCED_RECENTLY_MS)
+    ));
     if (accounts.length === 0) return;
     const syncId = uuid();
     if (!(await tryAcquireSyncLock(userId, syncId))) return;

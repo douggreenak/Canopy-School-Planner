@@ -22,6 +22,7 @@ vi.mock('@/lib/db', () => ({
   getSyncStatus: mocks.getSyncStatus,
 }));
 vi.mock('@/lib/powerschoolSync', () => ({
+  SYNCED_RECENTLY_MS: 4 * 60 * 60 * 1000,
   syncAdditionalSchools: vi.fn(),
   startPowerSchoolSync: mocks.startPowerSchoolSync,
   runPowerSchoolSync: mocks.runPowerSchoolSync,
@@ -136,6 +137,17 @@ describe('GET /api/powerschool/cron', () => {
 
     expect(mocks.runPowerSchoolSync).toHaveBeenCalledTimes(1);
     expect(mocks.runPowerSchoolSync.mock.calls[0][0]).toBe('good');
+    expect(body).toMatchObject({ matched: 2, fired: 1, skipped: 1 });
+  });
+
+  it('skips a user an earlier run already synced, but not one synced yesterday', async () => {
+    mocks.getUsersWithAutoSyncEnabled.mockResolvedValue(['fresh', 'due']);
+    mocks.getSyncStatus.mockImplementation(async (id: string) => ({
+      status: 'done', finishedAt: new Date(Date.now() - (id === 'fresh' ? 1 : 23) * 3_600_000).toISOString(),
+    }));
+
+    const body = await (await GET(makeRequest())).json();
+
     expect(body).toMatchObject({ matched: 2, fired: 1, skipped: 1 });
   });
 

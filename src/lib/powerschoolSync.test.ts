@@ -270,4 +270,12 @@ describe('additional school sync', () => {
     await syncAdditionalSchools('user1', Date.now() + 1000);
     expect(mocks.scrapePowerSchool).not.toHaveBeenCalled();
   });
+
+  it('leaves an additional school synced within the last few hours alone', async () => {
+    mocks.tryAcquireSyncLock.mockClear();
+    mocks.getSchoolAccounts.mockResolvedValue([{ ...account, lastSyncedAt: Date.now() - 60_000 }]);
+    const { syncAdditionalSchools } = await import('./powerschoolSync');
+    await syncAdditionalSchools('user1', Date.now() + 1000);
+    expect(mocks.tryAcquireSyncLock).not.toHaveBeenCalled();
+  });
 });
