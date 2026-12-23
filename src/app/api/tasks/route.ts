@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { getTasks, addTask, updateTask, deleteTask, deleteTasksBatch } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import type { Task } from '@/types';
+import { jsonWithEtag } from '@/lib/jsonWithEtag';
 
 function unauth() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -12,7 +13,7 @@ export async function GET(request: NextRequest) {
     const userId = await getSessionUserId(request);
     if (!userId) return unauth();
     const tasks = await getTasks(userId);
-    return Response.json(tasks);
+    return jsonWithEtag(request, tasks);
   } catch {
     console.error('GET /api/tasks failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

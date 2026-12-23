@@ -31,6 +31,18 @@ describe('auth', () => {
     const ok = await fetch(`${BASE}/api/classes`, { headers: { authorization: `Bearer ${s.token}` } });
     expect(ok.headers.get('cache-control')).toMatch(/no-store/);
   });
+
+  it('answers 304 when a list has not changed since the client last fetched it', async () => {
+    const api = client(await register());
+    const first = await api.raw('/api/tasks');
+    const tag = first.headers.get('etag')!;
+    expect(tag).toBeTruthy();
+    const again = await api.raw('/api/tasks', { headers: { 'if-none-match': tag } });
+    expect(again.status).toBe(304);
+    await api.post('/api/tasks', { id: `etag-${Date.now()}`, title: 'New', description: '', dueDate: '', completed: false, priority: 'medium', category: 'General' });
+    const changed = await api.raw('/api/tasks', { headers: { 'if-none-match': tag } });
+    expect(changed.status).toBe(200);
+  });
 });
 
 describe('rate limiting', () => {

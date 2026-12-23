@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { getClasses, addClass, updateClass, deleteClass, setClassOrder } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import type { SchoolClass } from '@/types';
+import { jsonWithEtag } from '@/lib/jsonWithEtag';
 
 function unauth() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -12,7 +13,7 @@ export async function GET(request: NextRequest) {
     const userId = await getSessionUserId(request);
     if (!userId) return unauth();
     const classes = await getClasses(userId);
-    return Response.json(classes);
+    return jsonWithEtag(request, classes);
   } catch {
     console.error('GET /api/classes failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

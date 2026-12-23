@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getSettings, setSetting, setSettingsBatch, initializeDatabase } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
+import { jsonWithEtag } from '@/lib/jsonWithEtag';
 
 const ALLOWED_KEYS = new Set([
   'schoolName', 'calendarToken',
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
     // still require an authenticated session.
     if (!userId) return Response.json({});
     const settings = await getSettings(userId);
-    return Response.json(settings);
+    return jsonWithEtag(request, settings);
   } catch {
     return Response.json({ error: 'Could not load data.' }, { status: 500 });
   }

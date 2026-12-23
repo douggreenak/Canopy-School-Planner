@@ -3,6 +3,7 @@ import { getDisruptions, getClasses, getSettings, addDisruption, updateDisruptio
 import { getSessionUserId } from '@/lib/auth';
 import { applyLathropEarlyOuts } from '@/lib/schedule';
 import type { ScheduleDisruption } from '@/types';
+import { jsonWithEtag } from '@/lib/jsonWithEtag';
 
 function unauth() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -16,7 +17,7 @@ export async function GET(request: NextRequest) {
     // Lathrop Mode: early-outs always use the official schedule (see helper).
     const settings = await getSettings(userId);
     const lathrop = String((settings as Record<string, unknown>).lathropMode) === 'true';
-    return Response.json(
+    return jsonWithEtag(request, 
       lathrop && disruptions.some((d) => d.type === 'early_out')
         ? applyLathropEarlyOuts(disruptions, await getClasses(userId))
         : disruptions,

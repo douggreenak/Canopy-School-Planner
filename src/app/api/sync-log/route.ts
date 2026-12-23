@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getSyncLog } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
+import { jsonWithEtag } from '@/lib/jsonWithEtag';
 
 export async function GET(request: NextRequest) {
   try {
@@ -10,7 +11,7 @@ export async function GET(request: NextRequest) {
     const asked = parseInt(request.nextUrl.searchParams.get('limit') ?? '', 10);
     const limit = asked > 0 ? Math.min(asked, 1000) : 200;
     const entries = await getSyncLog(userId, { classId, limit });
-    return Response.json(entries);
+    return jsonWithEtag(request, entries);
   } catch {
     console.error('GET /api/sync-log failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

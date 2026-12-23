@@ -8,7 +8,9 @@ import type { SchoolClass, Homework, Exam, Task, ScheduleDisruption, GradeHistor
 
 // Global state to deduplicate ongoing requests and provide a basic cache.
 const ongoingRequests = new Map<string, Promise<unknown>>();
-const globalCache = new Map<string, { data: unknown; timestamp: number }>();
+// `etag` is set only while `data` is exactly what the server sent with it.
+type CacheEntry = { data: unknown; timestamp: number; etag?: string };
+const globalCache = new Map<string, CacheEntry>();
 const CACHE_TTL = 5_000; // 5 seconds
 
 // Background refresh cadence — keeps every page's data current without a
@@ -245,13 +247,22 @@ async function fetchWithDeduplication<T>(url: string, forceRefresh = false): Pro
     return ongoingRequests.get(url) as Promise<T>;
   }
 
-  const requestPromise = fetch(url)
-    .then((r) => {
+  const known = globalCache.get(url);
+  const requestPromise = fetch(url, known?.etag ? { headers: { 'If-None-Match': known.etag } } : undefined)
+    .then(async (r) => {
+      if (r.status === 304 && known) {
+        const current = globalCache.get(url);
+        // Cleared by a sign-out while this was in flight: don't put it back.
+        if (current) {
+          globalCache.set(url, { ...known, timestamp: Date.now() });
+          // Only a local edit made meanwhile gives subscribers something new.
+          if (current.data !== known.data) notifySubscribers(url);
+        }
+        return known.data as T;
+      }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return r.json();
-    })
-    .then((d) => {
-      globalCache.set(url, { data: d, timestamp: Date.now() });
+      const d = await r.json();
+      globalCache.set(url, { data: d, timestamp: Date.now(), etag: r.headers.get('etag') ?? undefined });
       notifySubscribers(url);
       return d as T;
     })
