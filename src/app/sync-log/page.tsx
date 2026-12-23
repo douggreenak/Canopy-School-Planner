@@ -14,6 +14,7 @@ import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Divider from '@mui/material/Divider';
 import Alert from '@mui/material/Alert';
+import Button from '@mui/material/Button';
 import { alpha, useTheme, type Theme } from '@mui/material/styles';
 import HistoryIcon from '@mui/icons-material/History';
 import SearchIcon from '@mui/icons-material/Search';
@@ -84,9 +85,13 @@ function groupBySyncId(entries: SyncLogEntry[]): { syncId: string; occurredAt: s
     .sort((a, b) => dayjs(b.occurredAt).valueOf() - dayjs(a.occurredAt).valueOf());
 }
 
+const PAGE_SIZE = 100;
+const MAX_ENTRIES = 1000; // the API's cap
+
 export default function SyncLogPage() {
   const theme = useTheme();
-  const { data: entries, loading } = useSyncLog(undefined, 500);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const { data: entries, loading, validating } = useSyncLog(undefined, limit);
   const { data: classes } = useClasses();
   const [query, setQuery] = useState('');
   const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all');
@@ -161,7 +166,11 @@ export default function SyncLogPage() {
         <Alert severity="info" variant="outlined">Loading sync history…</Alert>
       )}
 
-      {!loading && grouped.length === 0 && (
+      {!loading && (entries?.length ?? 0) > 0 && grouped.length === 0 && (
+        <Alert severity="info" variant="outlined">Nothing matches in the entries loaded so far.</Alert>
+      )}
+
+      {!loading && (entries?.length ?? 0) === 0 && (
         <Card>
           <CardContent sx={{ textAlign: 'center', py: 6 }}>
             <HistoryIcon sx={{ fontSize: 64, color: 'text.disabled', mb: 2 }} />
@@ -262,6 +271,18 @@ export default function SyncLogPage() {
           </Card>
         ))}
       </Stack>
+
+      {(entries?.length ?? 0) >= limit && limit < MAX_ENTRIES && (
+        <Box sx={{ textAlign: 'center', mt: 2 }}>
+          <Button
+            variant="outlined"
+            disabled={validating}
+            onClick={() => setLimit((n) => Math.min(n + PAGE_SIZE * 2, MAX_ENTRIES))}
+          >
+            {validating ? 'Loading…' : 'Show older entries'}
+          </Button>
+        </Box>
+      )}
     </Box>
   );
 }
