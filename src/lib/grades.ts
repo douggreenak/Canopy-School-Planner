@@ -4,7 +4,7 @@
 // ============================================================
 import dayjs from 'dayjs';
 import type { Theme } from '@mui/material/styles';
-import type { Homework } from '@/types';
+import type { GradeHistoryEntry, Homework } from '@/types';
 
 // ---- Grade → color (Material palette). null/undefined = disabled grey.
 export function gradeColor(percent: number | undefined | null, theme: Theme): string {
@@ -195,3 +195,18 @@ export function timeBucket(iso: string | undefined): TimeBucket {
 export const TIME_BUCKET_ORDER: TimeBucket[] = ['Upcoming', 'This Week', 'Last Week', 'This Month', 'Earlier'];
 
 export const VELOCITY_THRESHOLD = 0.3;
+
+/**
+ * How far a class grade has moved against what it was 5 days ago, or null when
+ * it hasn't (by at least VELOCITY_THRESHOLD). History holds changes only, so the
+ * newest entry at least 5 days old is the grade as of then.
+ */
+export function gradeVelocity(history: GradeHistoryEntry[]): number | null {
+  const sorted = [...history].sort((a, b) => dayjs(b.capturedAt).valueOf() - dayjs(a.capturedAt).valueOf());
+  const recent = sorted[0];
+  const now = dayjs();
+  const older = sorted.find((e) => now.diff(dayjs(e.capturedAt), 'day') >= 5);
+  if (!older || recent.gradePercent == null || older.gradePercent == null) return null;
+  const delta = recent.gradePercent - older.gradePercent;
+  return Math.abs(delta) < VELOCITY_THRESHOLD ? null : delta;
+}

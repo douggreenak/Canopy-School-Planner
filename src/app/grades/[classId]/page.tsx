@@ -90,7 +90,7 @@ import {
   isGraded,
   timeBucket,
   TIME_BUCKET_ORDER,
-  VELOCITY_THRESHOLD,
+  gradeVelocity,
   type TimeBucket,
 } from '@/lib/grades';
 import type { Homework } from '@/types';
@@ -122,21 +122,7 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
 
   const cls = useMemo(() => (classes || []).find((c) => c.id === classId), [classes, classId]);
 
-  // Grade velocity: compare most recent history snapshot to 5+ days ago.
-  const velocity = useMemo(() => {
-    if (!gradeHistory || gradeHistory.length < 2) return null;
-    const sorted = [...gradeHistory].sort(
-      (a, b) => dayjs(b.capturedAt).valueOf() - dayjs(a.capturedAt).valueOf(),
-    );
-    const recent = sorted[0];
-    const now = dayjs();
-    const older = sorted.find(
-      (e) => now.diff(dayjs(e.capturedAt), 'day') >= 5 && e.id !== recent.id,
-    );
-    if (!older || recent.gradePercent == null || older.gradePercent == null) return null;
-    const delta = recent.gradePercent - older.gradePercent;
-    return Math.abs(delta) < VELOCITY_THRESHOLD ? null : delta;
-  }, [gradeHistory]);
+  const velocity = useMemo(() => gradeVelocity(gradeHistory ?? []), [gradeHistory]);
 
   const classHomework: Homework[] = useMemo(() => {
     if (!cls) return [];

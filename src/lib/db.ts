@@ -2064,10 +2064,33 @@ export async function addGradeHistoryEntries(
   entries: { classId: string; gradePercent: number | undefined; letter: string | undefined; semester: string }[],
 ): Promise<void> {
   if (entries.length === 0) return;
-  await ensureReady();
+  const latest = await query<RowDataPacket>(
+    `SELECT g.* FROM grade_history g
+     JOIN (SELECT class_id, MAX(captured_at) AS at FROM grade_history WHERE user_id = ? GROUP BY class_id) m
+       ON g.class_id = m.class_id AND g.captured_at = m.at
+     WHERE g.user_id = ?`,
+    [userId, userId],
+  );
+  const lastByClass = new Map(latest.map((r) => {
+    const entry = dbToGradeHistory(openRow('grade_history', r as Record<string, unknown>, userId));
+    return [entry.classId, entry];
+  }));
+  // Store changes only. The first snapshot of each school year is kept even if
+  // the grade is the same, because the transcript groups by year.
+  const thisYear = schoolYearOf(new Date());
+  const rounded = (n: number | undefined) => (n === undefined ? undefined : Number(n.toFixed(4)));
+  const changed = entries.filter((e) => {
+    const last = lastByClass.get(e.classId);
+    return !last
+      || rounded(last.gradePercent) !== rounded(e.gradePercent)
+      || (last.letter ?? '') !== (e.letter ?? '')
+      || last.semester !== (e.semester ?? '')
+      || schoolYearOf(last.capturedAt) !== thisYear;
+  });
+  if (changed.length === 0) return;
   const s = sealer('grade_history', userId);
   await runWrites(
-    entries.map((e) => ({
+    changed.map((e) => ({
       sql: `INSERT INTO grade_history (id, user_id, class_id, grade_percent, letter, semester) VALUES (?, ?, ?, ?, ?, ?)`,
       params: [uuid(), userId, e.classId, s('grade_percent', e.gradePercent), s('letter', e.letter), s('semester', e.semester)],
     })),

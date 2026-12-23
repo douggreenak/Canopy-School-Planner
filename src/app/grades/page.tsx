@@ -64,7 +64,7 @@ import {
   isMissing,
   isLate,
   isUpcoming,
-  VELOCITY_THRESHOLD,
+  gradeVelocity,
 } from '@/lib/grades';
 import type { SchoolClass, Homework } from '@/types';
 import dynamic from 'next/dynamic';
@@ -223,7 +223,6 @@ export default function GradesPage() {
   const velocityByClass = useMemo(() => {
     const m = new Map<string, number>();
     if (!gradeHistory || gradeHistory.length === 0) return m;
-    const now = dayjs();
     const byClass = new Map<string, typeof gradeHistory>();
     for (const e of gradeHistory) {
       const arr = byClass.get(e.classId) ?? [];
@@ -231,13 +230,8 @@ export default function GradesPage() {
       byClass.set(e.classId, arr);
     }
     for (const [classId, entries] of byClass) {
-      if (entries.length < 2) continue;
-      const sorted = [...entries].sort((a, b) => dayjs(b.capturedAt).valueOf() - dayjs(a.capturedAt).valueOf());
-      const recent = sorted[0];
-      const older = sorted.find((e) => now.diff(dayjs(e.capturedAt), 'day') >= 5 && e.id !== recent.id);
-      if (!older || recent.gradePercent == null || older.gradePercent == null) continue;
-      const delta = recent.gradePercent - older.gradePercent;
-      if (Math.abs(delta) >= VELOCITY_THRESHOLD) m.set(classId, delta);
+      const delta = gradeVelocity(entries);
+      if (delta !== null) m.set(classId, delta);
     }
     return m;
   }, [gradeHistory]);
