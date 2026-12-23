@@ -274,6 +274,41 @@ async function fetchWithDeduplication<T>(url: string, forceRefresh = false): Pro
   return requestPromise;
 }
 
+/**
+ * Fill the cache for the dashboard's data with one request, started alongside
+ * the sign-in check. Hooks that mount meanwhile wait on it instead of fetching.
+ * If it fails, each URL is fetched the usual way.
+ */
+export function prefetchAppData() {
+  const urls = ['/api/classes', '/api/homework', '/api/exams', '/api/tasks', '/api/disruptions', '/api/settings']
+    .filter((url) => !ongoingRequests.has(url));
+  if (urls.length === 0) return;
+  const bundle = fetch('/api/bootstrap').then((r) => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json() as Promise<Record<string, { data: unknown; etag: string }>>;
+  });
+  for (const url of urls) {
+    const request: Promise<unknown> = bundle.then(
+      ({ [url]: { data, etag } }) => {
+        // Not ours any more after a sign-out cleared the cache.
+        if (ongoingRequests.get(url) === request) {
+          globalCache.set(url, { data, etag, timestamp: Date.now() });
+          notifySubscribers(url);
+        }
+        return data;
+      },
+      () => {
+        ongoingRequests.delete(url);
+        return fetchWithDeduplication(url, true);
+      },
+    );
+    ongoingRequests.set(url, request);
+    request
+      .finally(() => { if (ongoingRequests.get(url) === request) ongoingRequests.delete(url); })
+      .catch(() => {}); // whoever is waiting on it handles the error
+  }
+}
+
 export function useFetch<T>(url: string) {
   ensureGlobalListeners();
 

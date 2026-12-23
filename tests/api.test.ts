@@ -32,6 +32,19 @@ describe('auth', () => {
     expect(ok.headers.get('cache-control')).toMatch(/no-store/);
   });
 
+  it('serves the startup bundle with the same data and tags as the separate endpoints', async () => {
+    const anonymous = await fetch(`${BASE}/api/bootstrap`);
+    expect(anonymous.status).toBe(401);
+    const api = client(await register());
+    await api.post('/api/tasks', { id: `boot-${Date.now()}`, title: 'Read', description: '', dueDate: '', completed: false, priority: 'medium', category: 'General' });
+    const bundle = await api.get<Record<string, { data: unknown; etag: string }>>('/api/bootstrap');
+    for (const [url, { data, etag }] of Object.entries(bundle)) {
+      const res = await api.raw(url);
+      expect(await res.json(), url).toEqual(data);
+      expect(res.headers.get('etag')?.replace(/^W\//, ''), url).toBe(etag);
+    }
+  });
+
   it('answers 304 when a list has not changed since the client last fetched it', async () => {
     const api = client(await register());
     const first = await api.raw('/api/tasks');

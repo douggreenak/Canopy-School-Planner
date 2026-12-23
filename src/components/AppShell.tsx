@@ -62,11 +62,15 @@ const LoginScreen = dynamic(() => import('@/components/LoginScreen'), {
 import SaveStatusIndicator, { SaveStatusIcon } from '@/components/SaveStatusIndicator';
 import GlobalShortcuts from '@/components/GlobalShortcuts';
 import KeyboardShortcutsModal from '@/components/KeyboardShortcutsModal';
-import { clearClientCache, apiGet, useIOSKeyboardScrollFix } from '@/lib/hooks';
+import { clearClientCache, apiGet, prefetchAppData, useIOSKeyboardScrollFix } from '@/lib/hooks';
 
 const DRAWER_WIDTH   = 256;
 const COLLAPSED_WIDTH = 64;
 const COLLAPSE_KEY   = 'canopy-sidebar-collapsed';
+// Set while this browser is signed in (it says nothing about who), so data is
+// only requested ahead of the sign-in check when it will probably succeed.
+const SIGNED_IN_KEY  = 'canopy-signed-in';
+const PREFETCH_PATHS = ['/', '/schedule'];
 
 interface NavItem {
   label: string;
@@ -211,6 +215,24 @@ function PageEnter({ children }: { children: React.ReactNode }) {
 
 type CurrentUser = { id: string; username: string; role: string };
 
+/** The app's outline, shown (and server-rendered) while sign-in is checked. */
+function LoadingFrame() {
+  return (
+    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
+      <Box sx={{ display: { xs: 'none', md: 'block' }, width: DRAWER_WIDTH, flexShrink: 0, borderRight: 1, borderColor: 'divider' }}>
+        <Toolbar sx={{ gap: 1, px: 1.5, minHeight: 64 }}>
+          <ParkIcon sx={{ color: 'primary.main', fontSize: 28 }} />
+          <Typography variant="h6" sx={{ fontWeight: 600, color: 'primary.main' }}>Canopy</Typography>
+        </Toolbar>
+        <Divider />
+      </Box>
+      <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <CircularProgress aria-label="Loading" />
+      </Box>
+    </Box>
+  );
+}
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const theme   = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -245,11 +267,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | false | 'outage'>(null);
 
   useEffect(() => {
+    if (localStorage.getItem(SIGNED_IN_KEY) && PREFETCH_PATHS.includes(window.location.pathname)) prefetchAppData();
     // apiGet — shares the cache/dedup layer with any other apiGet('/api/auth')
     // caller mounting around the same tick (e.g. the Settings page's own
     // currentUserId lookup), so this doesn't fire as a separate request.
     apiGet<{ user: CurrentUser | null }>('/api/auth')
-      .then((data) => setCurrentUser(data.user ?? false))
+      .then((data) => {
+        if (data.user) localStorage.setItem(SIGNED_IN_KEY, '1');
+        else localStorage.removeItem(SIGNED_IN_KEY);
+        setCurrentUser(data.user ?? false);
+      })
       .catch((e: unknown) => {
         // 503 = the database is unreachable; a network failure means we can't
         // reach Canopy at all. Either way, don't show a misleading login form.
@@ -301,15 +328,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       body: JSON.stringify({ action: 'logout' }),
     }).catch(() => {});
     clearClientCache();
+    localStorage.removeItem(SIGNED_IN_KEY);
     setCurrentUser(false);
     router.push('/');
   };
 
-  if (currentUser === null)  return <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }} />;
+  if (currentUser === null)  return <LoadingFrame />;
   if (currentUser === 'outage') return <OutageScreen onRecovered={(user) => setCurrentUser(user ?? false)} />;
   if (currentUser === false) return (
     <LoginScreen
       onLogin={(user, isNew) => {
+        localStorage.setItem(SIGNED_IN_KEY, '1');
+        if (window.location.pathname === '/') prefetchAppData();
         setCurrentUser(user);
         if (isNew && user.role !== 'admin') {
           setWizardRequired(true);
