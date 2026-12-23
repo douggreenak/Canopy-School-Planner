@@ -1,7 +1,7 @@
 // ============================================================
 // iCal Calendar Feed Generator
 // ============================================================
-import ical, { ICalCalendarMethod, ICalWeekday, ICalEventRepeatingFreq } from 'ical-generator';
+import ical, { ICalCalendarMethod, ICalWeekday, ICalEventRepeatingFreq, type ICalEventData } from 'ical-generator';
 import dayjs from 'dayjs';
 import type { SchoolClass, Exam, Homework, ScheduleDisruption, DaySchedule, ScheduleEntry } from '@/types';
 import { parseMinutes } from './calendarMetrics';
@@ -210,6 +210,12 @@ export function generateCalendarFeed(
     ttl: 60 * 60,
   });
 
+  // A subscriber may keep its old copy of an event whose UID it already has
+  // unless the revision number has gone up. The feed doesn't track edits, so
+  // every build counts as a newer revision (minutes since 1970).
+  const revision = Math.floor(Date.now() / 60_000);
+  const addEvent = (data: ICalEventData) => cal.createEvent({ ...data, sequence: revision });
+
   // Build a local-time ISO string for the given date + HH:mm minutes.
   // ical-generator pairs this with the calendar's TZID so the output is
   // DTSTART;TZID=America/Anchorage:20260112T073000 — no UTC suffix.
@@ -291,7 +297,7 @@ export function generateCalendarFeed(
         scan = scan.add(7, 'day');
       }
 
-      const event = cal.createEvent({
+      const event = addEvent({
         // A stable, content-derived UID — not ical-generator's default random
         // one — so that regenerating the feed from scratch on every request
         // (the whole point of it always reflecting the latest disruptions)
@@ -341,7 +347,7 @@ export function generateCalendarFeed(
       const sMin = parseMinutes(entry.startTime);
       const eMin = parseMinutes(entry.endTime);
       const disruptionNote = day.disruption ? `\n${day.disruption.label || disruptionTypeLabel(day.disruption.type)}` : '';
-      cal.createEvent({
+      addEvent({
         // Distinct from the recurring series' UID (different suffix) since
         // this is a one-off replacement occurrence, not part of that RRULE —
         // but still stable across regenerations so editing/removing the
@@ -371,7 +377,7 @@ export function generateCalendarFeed(
     const sMin = parseMinutes(startTime);
     const eMin = parseMinutes(endTime);
 
-    cal.createEvent({
+    addEvent({
       id: `exam-${exam.id}@canopy-school-planner`,
       start: localDT(examDate, sMin),
       end: localDT(examDate, eMin),
@@ -390,10 +396,11 @@ export function generateCalendarFeed(
   for (const hw of homework) {
     if (!hw.dueDate) continue;
     if (hw.source === 'powerschool') continue;
-    cal.createEvent({
+    addEvent({
       id: `homework-${hw.id}@canopy-school-planner`,
       start: `${hw.dueDate}T00:00:00`,
-      end: `${hw.dueDate}T00:00:00`,
+      // All-day DTEND is exclusive: the day after.
+      end: `${dayjs(hw.dueDate).add(1, 'day').format('YYYY-MM-DD')}T00:00:00`,
       summary: `DUE: ${hw.title}`,
       description: hw.description,
       categories: [{ name: 'Homework' }],
@@ -409,7 +416,7 @@ export function generateCalendarFeed(
     // All-day multi-day events use an exclusive DTEND — the day *after*
     // the last covered day — per iCalendar convention.
     const endExclusive = dayjs(d.endDate || d.date).add(1, 'day').format('YYYY-MM-DD');
-    cal.createEvent({
+    addEvent({
       id: `disruption-${d.id}@canopy-school-planner`,
       start: `${d.date}T00:00:00`,
       end: `${endExclusive}T00:00:00`,
@@ -419,5 +426,8 @@ export function generateCalendarFeed(
     });
   }
 
-  return cal.toString();
+  // DTSTAMP has to be UTC, but ical-generator writes it as local time without
+  // the "Z" whenever the calendar has a timezone.
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
+  return cal.toString().replace(/^DTSTAMP:\d{8}T\d{6}Z?/gm, `DTSTAMP:${stamp}`);
 }

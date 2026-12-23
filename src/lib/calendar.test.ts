@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { generateCalendarFeed, buildDaySchedule } from '@/lib/calendar';
 import type { SchoolClass, ScheduleDisruption } from '@/types';
 
@@ -119,5 +119,31 @@ describe('generateCalendarFeed disruption-awareness', () => {
     expect(day.classes[0].classInfo.id).toBe('c2');
     expect(day.classes[0].startTime).toBe('11:00');
     expect(day.classes[0].cancelled).toBe(false);
+  });
+});
+
+describe('subscriber refresh', () => {
+  const feed = () => generateCalendarFeed(
+    [], [], [{ id: 'h', classId: '', title: 'Essay', description: '', dueDate: '2027-01-31', completed: false, priority: 'medium', source: 'manual' }],
+    [], '2027-01-01', '2027-02-28', 'School',
+  );
+
+  it('marks each later build as a newer revision, with a UTC timestamp', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-10T12:00:00Z'));
+      const first = feed();
+      vi.setSystemTime(new Date('2027-01-10T13:00:00Z'));
+      const later = feed();
+      const revision = (ics: string) => Number(/^SEQUENCE:(\d+)/m.exec(ics)![1]);
+      expect(revision(later)).toBeGreaterThan(revision(first));
+      expect(first).toMatch(/^DTSTAMP:20270110T120000Z\r?$/m);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends an all-day due date on the following day', () => {
+    expect(feed()).toMatch(/DTSTART;VALUE=DATE:20270131\r?\nDTEND;VALUE=DATE:20270201/);
   });
 });
