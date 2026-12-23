@@ -1,16 +1,19 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { apiGet, clearClientCache, prefetchAppData } from './hooks';
-import { jsonWithEtag } from './jsonWithEtag';
+
 
 afterEach(() => { vi.unstubAllGlobals(); clearClientCache(); });
 
-/** A server holding `rows`, answering through the real helper. */
+/** A server holding `rows`, tagging them as a version of themselves. */
 function server(rows: { current: unknown }) {
   const statuses: number[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    const res = jsonWithEtag(new Request(`http://x${url}`, init), rows.current);
-    statuses.push(res.status);
-    return res;
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    const etag = `"${JSON.stringify(rows.current)}"`;
+    const unchanged = new Headers(init?.headers).get('if-none-match') === etag;
+    statuses.push(unchanged ? 304 : 200);
+    return unchanged
+      ? new Response(null, { status: 304, headers: { ETag: etag } })
+      : Response.json(rows.current, { headers: { ETag: etag } });
   }));
   return statuses;
 }
@@ -32,12 +35,6 @@ describe('conditional refetch', () => {
     clearClientCache();
     await apiGet('/api/tasks', true);
     expect(statuses).toEqual([200, 200]);
-  });
-
-  it('accepts a weakened tag', () => {
-    const tag = jsonWithEtag(new Request('http://x'), [1]).headers.get('etag')!;
-    const res = jsonWithEtag(new Request('http://x', { headers: { 'If-None-Match': `W/${tag}` } }), [1]);
-    expect(res.status).toBe(304);
   });
 });
 

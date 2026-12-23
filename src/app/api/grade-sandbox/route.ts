@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server';
 import { getGradeSandboxes, setGradeSandbox } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import { ensureApiDb } from '@/lib/apiAuth';
-import { jsonWithEtag } from '@/lib/jsonWithEtag';
+import { versionedJson } from '@/lib/versionedJson';
 
 const MAX_ENTRIES = 2000;
 
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
     await ensureApiDb();
     const userId = await getSessionUserId(request);
     if (!userId) return unauth();
-    return jsonWithEtag(request, await getGradeSandboxes(userId));
+    return await versionedJson(request, userId, () => getGradeSandboxes(userId));
   } catch {
     console.error('GET /api/grade-sandbox failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

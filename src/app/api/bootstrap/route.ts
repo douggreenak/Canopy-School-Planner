@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { getClasses, getHomework, getExams, getTasks, getDisruptions, getSettings } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import { effectiveDisruptions } from '@/lib/effectiveDisruptions';
-import { etagOf } from '@/lib/jsonWithEtag';
+import { versionTag, LIST_TABLES } from '@/lib/versionedJson';
 
 /**
  * Everything the dashboard and schedule need on first load, with one session
@@ -13,6 +13,9 @@ export async function GET(request: NextRequest) {
   try {
     const userId = await getSessionUserId(request);
     if (!userId) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    // Tags first, as in versionedJson: never newer than the data they label.
+    const urls = ['/api/classes', '/api/homework', '/api/exams', '/api/tasks', '/api/disruptions', '/api/settings'] as const;
+    const tags = await Promise.all(urls.map((url) => versionTag(userId, url, LIST_TABLES[url])));
     const [classes, homework, exams, tasks, disruptions, settings] = await Promise.all([
       getClasses(userId), getHomework(userId), getExams(userId), getTasks(userId), getDisruptions(userId), getSettings(userId),
     ]);
@@ -25,7 +28,7 @@ export async function GET(request: NextRequest) {
       '/api/settings': settings,
     };
     return Response.json(Object.fromEntries(
-      Object.entries(bundle).map(([url, data]) => [url, { data, etag: etagOf(data) }]),
+      urls.map((url, i) => [url, { data: bundle[url], etag: tags[i] }]),
     ));
   } catch {
     console.error('GET /api/bootstrap failed');

@@ -35,22 +35,20 @@ The app's own code is already in good shape:
   but not imported anywhere in the codebase (the app uses `dayjs`
   exclusively). Zero risk, shrinks `npm install` and the dependency tree.
 
-## Found, not fixed — needs a scoped follow-up
+## Since addressed: repeated downloads of unchanged lists
 
-- **`getHomework`/`getClasses`/etc. have no pagination or date-bounding** —
-  every page that needs homework (Dashboard, Tasks, Grades, the heatmap)
-  fetches the user's *entire* homework history, every load. With 2-3 demo
-  rows this is invisible; across a full school year with several classes it
-  could realistically be 500-2,000+ rows serialized and transferred on every
-  relevant page view. This is almost certainly a bigger factor in a real
-  account's "Real Experience Score" than anything Lighthouse can show here.
-  Not fixed in this pass because several features genuinely need the full
-  history to compute correctly as written — the Transcript page's GPA, the
-  heatmap/rebalancing suggestions, and status counts all read across every
-  term — so pagination needs a deliberate per-endpoint redesign (e.g. a
-  bounded default range for the Tasks/Dashboard views, with the
-  full-history endpoints reserved for Transcript/Grade History specifically)
-  rather than a blanket `LIMIT` that would silently break those.
+Every list is polled once a minute. Instead of bounding history by date (which
+would have hidden older work from the Transcript page, heatmap and counts), the
+server now answers "not modified" without reading the list at all:
+
+- Each list table has a `row_version` timestamp that the database maintains
+  itself. The ETag comes from the row count and newest timestamp
+  (`src/lib/versionedJson.ts`), so an unchanged list costs one small indexed
+  query and an empty 304 — no rows fetched, decrypted or sent.
+- The first load still returns the whole history. `/api/bootstrap` delivers the
+  dashboard's lists in one request.
+
+Still unbounded: the first load grows with the account's history.
 
 ## Why this can't fully answer the real Vercel "Real Experience Score"
 
@@ -59,6 +57,6 @@ network latency to a real remote database and Vercel serverless cold starts
 are zero here, and both are real contributors to field performance (RES is
 measured from actual visitors, not a lab run). The 99/100 scores above
 represent the app's code-level ceiling; the actual production RES gap is
-more likely explained by the unbounded-homework-fetch issue above at real
-data scale, plus infrastructure factors (database region/latency, cold
+more likely explained by the size of the first load at real data scale,
+plus infrastructure factors (database region/latency, cold
 starts) that aren't something code changes alone can fix.

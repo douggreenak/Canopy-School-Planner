@@ -55,6 +55,15 @@ describe('auth', () => {
     await api.post('/api/tasks', { id: `etag-${Date.now()}`, title: 'New', description: '', dueDate: '', completed: false, priority: 'medium', category: 'General' });
     const changed = await api.raw('/api/tasks', { headers: { 'if-none-match': tag } });
     expect(changed.status).toBe(200);
+    // A proxy may weaken the tag; editing and deleting a row must both change it.
+    const second = changed.headers.get('etag')!;
+    expect((await api.raw('/api/tasks', { headers: { 'if-none-match': `W/${second}` } })).status).toBe(304);
+    const [task] = await changed.json() as { id: string }[];
+    await api.put('/api/tasks', { ...task, title: 'Edited', description: '', dueDate: '', completed: true, priority: 'medium', category: 'General' });
+    const edited = await api.raw('/api/tasks', { headers: { 'if-none-match': second } });
+    expect(edited.status).toBe(200);
+    await api.del(`/api/tasks?id=${task.id}`);
+    expect((await api.raw('/api/tasks', { headers: { 'if-none-match': edited.headers.get('etag')! } })).status).toBe(200);
   });
 });
 

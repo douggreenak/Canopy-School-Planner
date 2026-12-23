@@ -3,7 +3,7 @@ import { getDisruptions, getSettings, addDisruption, updateDisruption, deleteDis
 import { getSessionUserId } from '@/lib/auth';
 import { effectiveDisruptions } from '@/lib/effectiveDisruptions';
 import type { ScheduleDisruption } from '@/types';
-import { jsonWithEtag } from '@/lib/jsonWithEtag';
+import { versionedJson } from '@/lib/versionedJson';
 
 function unauth() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -13,8 +13,9 @@ export async function GET(request: NextRequest) {
   try {
     const userId = await getSessionUserId(request);
     if (!userId) return unauth();
-    const disruptions = await getDisruptions(userId);
-    return jsonWithEtag(request, await effectiveDisruptions(userId, disruptions, await getSettings(userId)));
+    return await versionedJson(request, userId, async () => (
+      effectiveDisruptions(userId, await getDisruptions(userId), await getSettings(userId))
+    ));
   } catch {
     console.error('GET /api/disruptions failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

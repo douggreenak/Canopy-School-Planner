@@ -180,6 +180,18 @@ async function columnExists(table: string, column: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+const VERSIONED_TABLES = ['classes', 'homework', 'exams', 'tasks', 'disruptions', 'settings', 'grade_history', 'sync_log', 'archived_classes', 'grade_sandbox'] as const;
+export type VersionedTable = (typeof VERSIONED_TABLES)[number];
+
+/** A string that changes whenever the user's rows in any of these tables do. */
+export async function getDataVersion(userId: string, tables: readonly VersionedTable[]): Promise<string> {
+  const rows = await query<RowDataPacket>(
+    tables.map((t) => `SELECT '${t}' AS t, COUNT(*) AS n, CAST(MAX(row_version) AS CHAR) AS v FROM \`${t}\` WHERE user_id = ?`).join(' UNION ALL '),
+    tables.map(() => userId),
+  );
+  return rows.map((r) => `${r.t}:${r.n}:${r.v}`).sort().join('|');
+}
+
 // Conditionally add a column; MySQL < 8.0 lacks IF NOT EXISTS on ALTER TABLE.
 async function addColumnIfMissing(
   table: string,
@@ -589,6 +601,16 @@ async function createSchema(): Promise<void> {
   await addColumnIfMissing('sessions', 'created_ms', 'BIGINT'); // epoch ms
   await addColumnIfMissing('sessions', 'last_seen_ms', 'BIGINT');
 
+  // When each row last changed, kept by the database itself so no write path
+  // can forget it. Lists are only re-read when this (or the row count) moves.
+  // (One query to see what's there: this runs on every cold start.)
+  const versioned = await rawQuery<RowDataPacket>(
+    `SELECT TABLE_NAME AS t FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'row_version'`,
+  );
+  for (const table of VERSIONED_TABLES.filter((t) => !versioned.some((r) => r.t === t))) {
+    await rawExecute(`ALTER TABLE \`${table}\` ADD COLUMN row_version TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`);
+  }
+
   // Settings table: migrate PK from single-column (key) to composite (user_id, key).
   // In MySQL we check if the PK already covers both columns.
   const pkRows = await rawQuery<RowDataPacket>(
@@ -601,6 +623,13 @@ async function createSchema(): Promise<void> {
     await addColumnIfMissing('settings', 'user_id', "VARCHAR(191) NOT NULL DEFAULT ''");
     await rawExecute(`ALTER TABLE settings DROP PRIMARY KEY`);
     await rawExecute(`ALTER TABLE settings ADD PRIMARY KEY (user_id, \`key\`)`);
+  }
+
+  const indexed = await rawQuery<RowDataPacket>(
+    `SELECT DISTINCT TABLE_NAME AS t FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME LIKE 'idx\\_%\\_version'`,
+  );
+  for (const table of VERSIONED_TABLES.filter((t) => !indexed.some((r) => r.t === t))) {
+    await rawExecute(`CREATE INDEX \`idx_${table}_version\` ON \`${table}\` (user_id, row_version)`);
   }
 
   await backfillSyncLogTimezone();

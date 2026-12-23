@@ -28,6 +28,8 @@ const apiNoStoreHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Stamped at build time; see src/lib/versionedJson.ts.
+  env: { CANOPY_BUILD: Date.now().toString(36) },
   // The local test runner sets CANOPY_LOW_CPU so its full production build
   // doesn't use every core (it once pinned a laptop at 100%). Unset elsewhere.
   ...(process.env.CANOPY_LOW_CPU ? { experimental: { cpus: 3, webpackBuildWorker: true } } : {}),

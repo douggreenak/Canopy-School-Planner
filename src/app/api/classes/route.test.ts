@@ -16,6 +16,8 @@ vi.mock('@/lib/db', () => ({
   updateClass: vi.fn(),
   deleteClass: vi.fn(),
   setClassOrder: vi.fn(),
+  setClassTarget: vi.fn(),
+  getDataVersion: vi.fn(async () => 'v1'),
 }));
 
 const { GET } = await import('./route');

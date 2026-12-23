@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { getHomework, addHomework, updateHomework, deleteHomework, deleteHomeworkBatch } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import type { Homework } from '@/types';
-import { jsonWithEtag } from '@/lib/jsonWithEtag';
+import { versionedJson } from '@/lib/versionedJson';
 
 function unauth() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -12,8 +12,7 @@ export async function GET(request: NextRequest) {
   try {
     const userId = await getSessionUserId(request);
     if (!userId) return unauth();
-    const homework = await getHomework(userId);
-    return jsonWithEtag(request, homework);
+    return await versionedJson(request, userId, () => getHomework(userId));
   } catch {
     console.error('GET /api/homework failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

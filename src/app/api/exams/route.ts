@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { getExams, addExam, updateExam, deleteExam } from '@/lib/db';
 import { getSessionUserId } from '@/lib/auth';
 import type { Exam } from '@/types';
-import { jsonWithEtag } from '@/lib/jsonWithEtag';
+import { versionedJson } from '@/lib/versionedJson';
 
 function unauth() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -12,8 +12,7 @@ export async function GET(request: NextRequest) {
   try {
     const userId = await getSessionUserId(request);
     if (!userId) return unauth();
-    const exams = await getExams(userId);
-    return jsonWithEtag(request, exams);
+    return await versionedJson(request, userId, () => getExams(userId));
   } catch {
     console.error('GET /api/exams failed');
     return Response.json({ error: 'Could not load data.' }, { status: 500 });

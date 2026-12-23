@@ -40,7 +40,7 @@ async function dumpRaw(): Promise<Record<string, string[]>> {
   const out: Record<string, string[]> = {};
   for (const { t } of tables) {
     const [rows] = await raw.query<RowDataPacket[]>(`SELECT * FROM \`${t}\``);
-    out[t] = rows.map((row) => JSON.stringify(Object.keys(row).filter((k) => k !== 'username_enc').sort().map((k) => {
+    out[t] = rows.map((row) => JSON.stringify(Object.keys(row).filter((k) => k !== 'username_enc' && k !== 'row_version').sort().map((k) => {
       let v: unknown = row[k];
       if (v instanceof Date) v = v.toISOString();
       else if (typeof v === 'string' && /^[[{]/.test(v)) { try { v = JSON.parse(v); } catch { /* text */ } }
