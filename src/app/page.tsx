@@ -31,6 +31,7 @@ import { useClasses, useHomework, useExams, useTasks, useDisruptions, useSetting
 import { buildDaySchedule } from '@/lib/calendar';
 import { getWeekSchedule, weekViewStart } from '@/lib/schedule';
 import { computeDayBounds } from '@/lib/calendarMetrics';
+import { withLunch } from '@/lib/lunch';
 import { buildHeatmap } from '@/lib/heatmap';
 import { buildDueCountMap } from '@/lib/dueCounts';
 import dynamic from 'next/dynamic';
@@ -45,14 +46,6 @@ import { disruptionTypeLabel, DISRUPTION_TYPES } from '@/lib/disruptionTypes';
 import WhatshotIcon from '@mui/icons-material/Whatshot';
 
 dayjs.extend(isoWeek);
-
-const DEFAULT_LUNCH_TIMES: Record<number, { startTime: string; endTime: string }> = {
-  1: { startTime: '10:26', endTime: '10:57' },
-  2: { startTime: '10:50', endTime: '11:20' },
-  3: { startTime: '10:50', endTime: '11:20' },
-  4: { startTime: '10:50', endTime: '11:20' },
-  5: { startTime: '10:26', endTime: '10:57' },
-};
 
 export default function Dashboard() {
   const theme = useTheme();
@@ -73,34 +66,7 @@ export default function Dashboard() {
     [homework, tasks],
   );
 
-  const lunchTimes = useMemo(() => {
-    const raw = settingsData?.lunchTimes;
-    if (!raw) return DEFAULT_LUNCH_TIMES;
-    try {
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
-    } catch {
-      return DEFAULT_LUNCH_TIMES;
-    }
-  }, [settingsData]);
-  const classesWithLunch = useMemo(() => {
-    const base = classes || [];
-    if (base.find((c) => c.id === '__lunch__')) return base;
-    const dt = { ...DEFAULT_LUNCH_TIMES, ...lunchTimes };
-    const lunchClass = {
-      id: '__lunch__',
-      name: 'Lunch',
-      teacher: '',
-      room: '',
-      color: '#9E9E9E',
-      period: 0,
-      startTime: dt[1]?.startTime || '10:26',
-      endTime: dt[1]?.endTime || '10:57',
-      days: [1, 2, 3, 4, 5],
-      semester: '',
-      dayTimes: dt,
-    };
-    return [...base, lunchClass];
-  }, [classes, lunchTimes]);
+  const classesWithLunch = useMemo(() => withLunch(classes || [], settingsData?.lunchTimes), [classes, settingsData]);
 
   const todaySchedule = useMemo(() => {
     if (!classesWithLunch || !disruptions) return null;

@@ -26,7 +26,20 @@ const subscribers = new Map<string, Set<() => void>>();
 // something on screen is actually showing.
 const pollers = new Map<string, ReturnType<typeof setInterval>>();
 
+// Told about every change to the cache, without keeping anything polling.
+const cacheListeners = new Set<() => void>();
+
+export function onCacheChange(listener: () => void): () => void {
+  cacheListeners.add(listener);
+  return () => { cacheListeners.delete(listener); };
+}
+
+export function peekCache(url: string): unknown {
+  return globalCache.get(url)?.data;
+}
+
 function notifySubscribers(url: string) {
+  cacheListeners.forEach((listener) => listener());
   const subs = subscribers.get(url);
   if (subs) subs.forEach((cb) => cb());
 }
@@ -95,6 +108,11 @@ function getSnapshot<T>(url: string): T | null {
 export function clearClientCache() {
   globalCache.clear();
   ongoingRequests.clear();
+}
+
+/** Removes the copy kept for the offline page (see offlineSnapshot.ts). */
+export function clearOfflineCopy() {
+  localStorage.removeItem('canopy-offline');
 }
 
 /**

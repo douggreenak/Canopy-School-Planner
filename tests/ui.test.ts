@@ -4,7 +4,7 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import type { Browser, Page, ElementHandle } from 'puppeteer-core';
 import { BASE } from './helpers/env';
 import { register, client, demoClasses, makeClass, type Session, userId } from './helpers/api';
-import { launch, signedInPage, clickButton, waitForText, sleep } from './helpers/browser';
+import { launch, signedInPage, clickButton, waitForText, sleep, dismissOverlays } from './helpers/browser';
 import { testDb } from './helpers/db';
 import { breakPresets } from '@/lib/breaks';
 import { weekViewStart } from '@/lib/schedule';
@@ -304,5 +304,39 @@ describe('target grade and signed-in devices', () => {
     await page.click('#settings-account .MuiAccordionSummary-root');
     await waitForText(page, 'This device');
     await page.close();
+  });
+});
+
+describe('offline view', () => {
+  it('shows the saved schedule and to-dos without a connection, and forgets them on sign-out', async () => {
+    const { session, api } = await seededUser(false);
+    // Meets every day, so "today" has a class whenever this runs.
+    await api.post('/api/classes', makeClass(9, 'Every Day Seminar', [0, 1, 2, 3, 4, 5, 6], '15:00', '15:30'));
+    await api.post('/api/tasks', { id: `off-${Date.now()}`, title: 'Pack the lab goggles', description: '', dueDate: dayjs().format('YYYY-MM-DD'), completed: false, priority: 'medium', category: 'General' });
+    const context = await browser.createBrowserContext();
+    const page = await context.newPage();
+    await page.setCookie({ name: 'sp-session', value: session.token, url: BASE });
+    await page.goto(`${BASE}/`, { waitUntil: 'networkidle2' });
+    await page.waitForFunction(() => localStorage.getItem('canopy-offline')?.includes('Pack the lab goggles') && !!navigator.serviceWorker.controller, { timeout: 15000 });
+
+    const worker = await context.waitForTarget((t) => t.type() === 'service_worker');
+    const cdp = await worker.createCDPSession();
+    const network = (offline: boolean) => cdp.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await cdp.send('Network.enable');
+    await network(true);
+    await page.setOfflineMode(true);
+    await page.reload({ waitUntil: 'load' });
+    await waitForText(page, "You're offline");
+    await waitForText(page, 'Pack the lab goggles');
+    await waitForText(page, 'Every Day Seminar');
+
+    await network(false);
+    await page.setOfflineMode(false);
+    await page.reload({ waitUntil: 'networkidle2' });
+    await dismissOverlays(page);
+    await clickButton(page, 'Sign Out');
+    await waitForText(page, 'Sign in to access your planner');
+    expect(await page.evaluate(() => localStorage.getItem('canopy-offline'))).toBeNull();
+    await context.close();
   });
 });

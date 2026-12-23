@@ -74,6 +74,7 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **Dashboard** — Day/Week/Year calendar views + Heatmap tab; stat chips for today's classes, homework, and exams
 - **Classes** — manage classes with colors, meeting days, period times, and teacher/room info; drag to reorder, click a card for a quick view of when it next meets and its open/done items, edit from there
 - **Schedule** — full calendar that treats school as in session every day, with breaks (summer, winter, etc.) marked as exceptions, plus bell-schedule support and early-dismissal overrides; the calendar/ICS feed always reflects the latest schedule and disruptions, regenerated fresh on every request
+- **Offline view** — once you have opened Canopy, it still shows today's classes and your open to-dos without a connection (the copy stays on the device until you sign out)
 - **Disruptions** — early out, late start, no school, assembly, 1-6, different-day swap, and **Custom**: a drag-and-drop day builder (start from a normal weekday, 1-6 or early out; drag blocks to move, drag edges to resize, cancel what doesn't meet). In Lathrop Mode an early out is always the official 1-6 Early Out Bell Schedule — no time to pick. One-click **break presets** (summer, Thanksgiving, winter, spring) pre-fill the dates
 - **Exams** — upcoming exam list with countdown and grade-impact preview
 - **Tasks** — unified to-do combining PowerSchool homework + custom tasks; filterable, quick-add, bulk clear; “due next class” skips no-school days, breaks and cancelled periods

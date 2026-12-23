@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canopy (offline)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 1.25rem; line-height: 1.4; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: .5rem 0 .5rem .75rem; border-left: 4px solid #8884; margin-bottom: .4rem; overflow-wrap: anywhere; }
+  .muted { opacity: .7; font-size: .875rem; }
+  button { margin-top: 1.5rem; padding: .5rem 1rem; font: inherit; }
+</style>
+</head>
+<body>
+<h1>You're offline</h1>
+<p class="muted" id="saved"></p>
+<main id="content"></main>
+<button id="retry" type="button">Try again</button>
+<script src="/offline.js"></script>
+</body>
+</html>

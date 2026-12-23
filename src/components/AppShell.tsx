@@ -61,8 +61,9 @@ const LoginScreen = dynamic(() => import('@/components/LoginScreen'), {
 });
 import SaveStatusIndicator, { SaveStatusIcon } from '@/components/SaveStatusIndicator';
 import GlobalShortcuts from '@/components/GlobalShortcuts';
+import OfflineSupport from '@/components/OfflineSupport';
 import KeyboardShortcutsModal from '@/components/KeyboardShortcutsModal';
-import { clearClientCache, apiGet, prefetchAppData, useIOSKeyboardScrollFix } from '@/lib/hooks';
+import { clearClientCache, clearOfflineCopy, apiGet, prefetchAppData, useIOSKeyboardScrollFix } from '@/lib/hooks';
 
 const DRAWER_WIDTH   = 256;
 const COLLAPSED_WIDTH = 64;
@@ -274,7 +275,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     apiGet<{ user: CurrentUser | null }>('/api/auth')
       .then((data) => {
         if (data.user) localStorage.setItem(SIGNED_IN_KEY, '1');
-        else localStorage.removeItem(SIGNED_IN_KEY);
+        else {
+          localStorage.removeItem(SIGNED_IN_KEY);
+          clearOfflineCopy(); // signed out elsewhere, or the session expired
+        }
         setCurrentUser(data.user ?? false);
       })
       .catch((e: unknown) => {
@@ -328,6 +332,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       body: JSON.stringify({ action: 'logout' }),
     }).catch(() => {});
     clearClientCache();
+    clearOfflineCopy();
     localStorage.removeItem(SIGNED_IN_KEY);
     setCurrentUser(false);
     router.push('/');
@@ -483,6 +488,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         required={wizardRequired}
         onClose={() => { setWizardOpen(false); setWizardRequired(false); }}
       />
+      <OfflineSupport />
       <GlobalShortcuts />
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
