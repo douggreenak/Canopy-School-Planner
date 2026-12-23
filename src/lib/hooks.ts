@@ -334,10 +334,14 @@ export function useFetch<T>(url: string) {
     setLoading(false); // a later poll can succeed after the first load failed
   }, [cached]);
 
-  const refetch = useCallback(async (forceRefresh = false): Promise<T> => {
+  // Calling this means "something changed, ask the server" — a cached copy
+  // would hide the change just made. Only the first load on mount may reuse one.
+  const refetch = useCallback(async (forceRefresh = true): Promise<T> => {
     setValidating(true);
     setError(null);
     try {
+      // A request already in flight may predate the change, so let it finish first.
+      if (forceRefresh) await ongoingRequests.get(url)?.catch(() => {});
       const d = await fetchWithDeduplication<T>(url, forceRefresh);
       setData(d);
       setLoading(false);
@@ -352,7 +356,7 @@ export function useFetch<T>(url: string) {
   }, [url]);
 
   // The failure is already in `error`; the poll retries.
-  useEffect(() => { if (cached === null) refetch().catch(() => {}); }, [refetch, cached]);
+  useEffect(() => { if (cached === null) refetch(false).catch(() => {}); }, [refetch, cached]);
 
   const mutate = useCallback((next: T | null | ((prev: T | null) => T | null)) => {
     setData((prev) => {
