@@ -710,6 +710,15 @@ export default function GradesPage() {
                         )}
                         <Chip label={`Period ${cls.period}`} size="small" variant="outlined" />
                       </Stack>
+                      {cls.targetPercent != null && cls.gradePercent != null && cls.gradePercent < cls.targetPercent && (
+                        <Chip
+                          icon={<WarningAmberIcon />}
+                          label={`Below your ${cls.targetPercent}% target`}
+                          size="small"
+                          color="warning"
+                          sx={{ mt: 1 }}
+                        />
+                      )}
                       {/* Mini status chips — only appear when there's actually
                           something to flag. Color-coded: red=missing,
                           orange=late, grey=ungraded. */}

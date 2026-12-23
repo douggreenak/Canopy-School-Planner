@@ -62,6 +62,7 @@ import TimezonePicker from '@/components/TimezonePicker';
 import OtherSchoolsSection from '@/components/OtherSchoolsSection';
 import ApiAccessSection from '@/components/ApiAccessSection';
 import BackupSection from '@/components/BackupSection';
+import SignedInDevices from '@/components/SignedInDevices';
 import type { SchoolClass } from '@/types';
 
 export default function SettingsPage() {
@@ -1434,6 +1435,7 @@ function SettingsInner() {
                 Change Password
               </Button>
             </Stack>
+            <SignedInDevices open={!!expandedSections['settings-account']} />
           </AccordionDetails>
         </Accordion>
 

@@ -150,7 +150,7 @@ export async function POST(request: NextRequest) {
       // source of truth every consumer — Settings, the setup wizard, the
       // server-side post-sync auto-schedule — can rely on identically.
       await setSetting('lathropMode', 'true', id).catch(() => {});
-      const { cookie } = await createSession(id);
+      const { cookie } = await createSession(id, request);
       return new Response(
         JSON.stringify({ success: true, user: { id, username: username.trim().toLowerCase(), role: 'user' } }),
         { headers: { 'Content-Type': 'application/json', 'Set-Cookie': cookie } },
@@ -179,7 +179,7 @@ export async function POST(request: NextRequest) {
       if (!valid) {
         return Response.json({ error: 'Invalid username or password.' }, { status: 401 });
       }
-      const { cookie } = await createSession(user.id);
+      const { cookie } = await createSession(user.id, request);
       return new Response(
         JSON.stringify({ success: true, user: { id: user.id, username: user.username, role: user.role } }),
         { headers: { 'Content-Type': 'application/json', 'Set-Cookie': cookie } },

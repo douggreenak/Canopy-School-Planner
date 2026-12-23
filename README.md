@@ -99,7 +99,7 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **Past school years** — when PowerSchool moves to a new year, last year's classes are archived (name, teacher, final grade, AP flag) before they're removed, and the Transcript groups grades by school year (e.g. 2025-26)
 
 ### Platform & Auth
-- **Multi-user auth** — username/password accounts with server-side sessions
+- **Multi-user auth** — username/password accounts with server-side sessions, a list of signed-in devices and sign-out for each
 - **Admin dashboard** — aggregate user/content stats with zero private data exposed
 - **Dark / light / system theme** — plus 15 accent color choices
 - **Vercel + MySQL** — zero-ops deployment

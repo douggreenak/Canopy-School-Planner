@@ -582,6 +582,13 @@ async function createSchema(): Promise<void> {
   // keep sorting by period/name (see getClasses) with no migration needed.
   await addColumnIfMissing('classes', 'sort_order', 'INT');
 
+  // Columns that can hold ciphertext start out as MEDIUMTEXT: the encryption
+  // setup only re-checks column types every few hours.
+  await addColumnIfMissing('classes', 'target_percent', 'MEDIUMTEXT');
+  await addColumnIfMissing('sessions', 'device', 'MEDIUMTEXT');
+  await addColumnIfMissing('sessions', 'created_ms', 'BIGINT'); // epoch ms
+  await addColumnIfMissing('sessions', 'last_seen_ms', 'BIGINT');
+
   // Settings table: migrate PK from single-column (key) to composite (user_id, key).
   // In MySQL we check if the PK already covers both columns.
   const pkRows = await rawQuery<RowDataPacket>(
@@ -671,6 +678,7 @@ function dbToClass(row: Record<string, unknown>): SchoolClass {
     categoryWeights: parseJson<Record<string, number>>(row.category_weights) ?? undefined,
     weightSource: (row.weight_source as SchoolClass['weightSource']) ?? undefined,
     isAp: Boolean(row.is_ap),
+    targetPercent: row.target_percent ? Number(row.target_percent) : undefined,
     sortOrder: row.sort_order != null ? Number(row.sort_order) : undefined,
     schoolName: (row.school_name as string) || undefined,
   };
@@ -970,43 +978,79 @@ export async function deleteUserAndAllData(userId: string): Promise<void> {
 // Session tokens are stored as a SHA-256 hash, never raw: a leaked database
 // row (backup, SQL dump, read-only DB access) can't be replayed as a login
 // cookie. The browser still holds the raw token; we hash it on every lookup.
-// Sessions created before this change were stored raw, so lookups fall back
-// to the raw value once and migrate that row in place — nobody gets logged out.
 function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export async function createDbSession(id: string, userId: string, expiresAt: Date): Promise<void> {
+/** How stale "last active" may get before a request writes it again. */
+const SESSION_SEEN_INTERVAL_MS = 15 * 60 * 1000;
+
+export async function createDbSession(id: string, userId: string, expiresAt: Date, device = ''): Promise<void> {
   // Opportunistic cleanup so expired sessions (which still tie a user id to a
   // row) don't pile up forever.
   await execute(`DELETE FROM sessions WHERE expires_at < NOW()`).catch(() => {});
+  await ensureReady();
+  const now = Date.now();
   await execute(
-    `INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)`,
-    [hashSessionToken(id), userId, expiresAt.toISOString().slice(0, 19).replace('T', ' ')],
+    `INSERT INTO sessions (id, user_id, expires_at, device, created_ms, last_seen_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+    [hashSessionToken(id), userId, expiresAt.toISOString().slice(0, 19).replace('T', ' '), sealer('sessions', userId)('device', device), now, now],
   );
 }
 
 export async function getDbSession(id: string): Promise<{ userId: string; expiresAt: Date } | null> {
   const hashed = hashSessionToken(id);
-  let rows = await query<RowDataPacket>(
-    `SELECT user_id, expires_at FROM sessions WHERE id = ?`,
+  const rows = await query<RowDataPacket>(
+    `SELECT user_id, expires_at, last_seen_ms FROM sessions WHERE id = ?`,
     [hashed],
   );
-  if (rows.length === 0) {
-    rows = await query<RowDataPacket>(
-      `SELECT user_id, expires_at FROM sessions WHERE id = ?`,
-      [id],
-    );
-    if (rows.length === 0) return null;
-    // Legacy raw-token row: upgrade it to the hashed form.
-    await execute(`UPDATE sessions SET id = ? WHERE id = ?`, [hashed, id]).catch(() => {});
-  }
+  if (rows.length === 0) return null;
   const row = rows[0];
+  const now = Date.now();
+  if (now - Number(row.last_seen_ms ?? 0) > SESSION_SEEN_INTERVAL_MS) {
+    await execute(`UPDATE sessions SET last_seen_ms = ? WHERE id = ?`, [now, hashed]).catch(() => {});
+  }
   return { userId: row.user_id as string, expiresAt: new Date(row.expires_at as string) };
 }
 
 export async function deleteDbSession(id: string): Promise<void> {
-  await execute(`DELETE FROM sessions WHERE id IN (?, ?)`, [hashSessionToken(id), id]);
+  await execute(`DELETE FROM sessions WHERE id = ?`, [hashSessionToken(id)]);
+}
+
+export interface SessionInfo {
+  /** Derived from the stored hash, so it names a session without being a way into it. */
+  id: string;
+  device: string;
+  createdAt: number | null;
+  lastSeenAt: number | null;
+  current: boolean;
+}
+
+const publicSessionId = (storedId: string) => hashSessionToken(storedId).slice(0, 24);
+
+export async function listSessions(userId: string, currentToken?: string): Promise<SessionInfo[]> {
+  const rows = await query<RowDataPacket>(
+    `SELECT id, device, created_ms, last_seen_ms FROM sessions WHERE user_id = ? AND expires_at >= NOW()`,
+    [userId],
+  );
+  const current = currentToken ? hashSessionToken(currentToken) : '';
+  return rows
+    .map((r) => ({
+      id: publicSessionId(r.id as string),
+      device: (openRow('sessions', r as Record<string, unknown>, userId).device as string) || '',
+      createdAt: r.created_ms != null ? Number(r.created_ms) : null,
+      lastSeenAt: r.last_seen_ms != null ? Number(r.last_seen_ms) : null,
+      current: r.id === current,
+    }))
+    .sort((a, b) => Number(b.current) - Number(a.current) || (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
+}
+
+/** Signs out one of the user's sessions; false if they have none with that id. */
+export async function deleteSessionById(userId: string, publicId: string): Promise<boolean> {
+  const rows = await query<RowDataPacket>(`SELECT id FROM sessions WHERE user_id = ?`, [userId]);
+  const match = rows.find((r) => publicSessionId(r.id as string) === publicId);
+  if (!match) return false;
+  await execute(`DELETE FROM sessions WHERE id = ? AND user_id = ?`, [match.id, userId]);
+  return true;
 }
 
 /** Sign a user out everywhere except (optionally) the session making the request. */
@@ -1016,8 +1060,8 @@ export async function deleteOtherSessions(userId: string, keepToken?: string): P
     return;
   }
   await execute(
-    `DELETE FROM sessions WHERE user_id = ? AND id NOT IN (?, ?)`,
-    [userId, hashSessionToken(keepToken), keepToken],
+    `DELETE FROM sessions WHERE user_id = ? AND id <> ?`,
+    [userId, hashSessionToken(keepToken)],
   );
 }
 
@@ -1201,6 +1245,15 @@ export async function updateClass(c: SchoolClass, userId: string): Promise<void>
       ],
     );
   }
+}
+
+/** Sets or (with null) clears a class's target grade. */
+export async function setClassTarget(userId: string, id: string, target: number | null): Promise<void> {
+  await ensureReady();
+  await execute(
+    `UPDATE classes SET target_percent = ? WHERE id = ? AND user_id = ?`,
+    [sealer('classes', userId)('target_percent', target), id, userId],
+  );
 }
 
 export async function deleteClass(id: string, userId: string): Promise<void> {
@@ -1913,8 +1966,8 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
 
     for (const c of dump.classes) {
       await connection.execute(
-        `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name, sort_order, target_percent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           classIds.get(c.id)!, userId, sc('name', c.name), sc('teacher', c.teacher ?? ''), sc('room', c.room ?? ''), c.color ?? '', sc('period', c.period ?? 0),
           sc('start_time', c.startTime ?? ''), sc('end_time', c.endTime ?? ''), sc('days', JSON.stringify(c.days ?? [])),
@@ -1922,7 +1975,7 @@ export async function replaceAccountData(userId: string, dump: AccountDump, secr
           sc('semester', c.semester ?? ''), c.source ?? null, sc('source_id', c.sourceId),
           sc('grade', c.grade), sc('grade_percent', c.gradePercent),
           sc('category_weights', c.categoryWeights ? JSON.stringify(c.categoryWeights) : null),
-          c.weightSource ?? null, c.isAp ? 1 : 0, sc('school_name', c.schoolName), c.sortOrder ?? null,
+          c.weightSource ?? null, c.isAp ? 1 : 0, sc('school_name', c.schoolName), c.sortOrder ?? null, sc('target_percent', c.targetPercent),
         ],
       );
     }

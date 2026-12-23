@@ -20,6 +20,7 @@ import dynamic from 'next/dynamic';
 // them out of the hydration-critical path — default ssr:true would still
 // ship them on load.
 const WhatIfDialog = dynamic(() => import('@/components/WhatIfDialog'), { ssr: false });
+const TargetGrade = dynamic(() => import('@/components/TargetGrade'), { ssr: false });
 const FinalGradeDialog = dynamic(() => import('@/components/FinalGradeDialog'), { ssr: false });
 const AssignmentGradeSimulatorDialog = dynamic(() => import('@/components/AssignmentGradeSimulatorDialog'), { ssr: false });
 import { mostImpactfulAssignment, applyOverrides, overrideKey, projectGrade, pooledPercent, pointsPossible } from '@/lib/gradeEngine';
@@ -513,6 +514,8 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
               />
             </Box>
           )}
+
+          <TargetGrade classId={cls.id} target={cls.targetPercent} grade={cls.gradePercent} onSaved={() => { refetchClasses().catch(() => {}); }} />
 
           {displayPercent != null && (
             <Box sx={{ mt: 2 }}>

@@ -280,3 +280,29 @@ describe('transcript shows past school years', () => {
     await page.close();
   });
 });
+
+describe('target grade and signed-in devices', () => {
+  it('sets a target from the class page and warns when the grade is below it', async () => {
+    const session = await register();
+    const api = client(session);
+    const cls = makeClass(1, 'Target Class', [1, 2, 3, 4, 5], '08:00', '09:00', { gradePercent: 84 });
+    await api.post('/api/classes', cls);
+    const page = await signedInPage(browser, session, `/grades/${cls.id}`);
+    await waitForText(page, 'Set a target grade');
+    await clickButton(page, 'Set a target grade');
+    await page.waitForSelector('[role="dialog"] input');
+    await page.type('[role="dialog"] input', '90');
+    await clickButton(page, 'Save', '[role="dialog"]');
+    await waitForText(page, 'Your grade is 6.0% below your 90% target.');
+    await page.close();
+  });
+
+  it('shows this device under Account in Settings', async () => {
+    const session = await register();
+    const page = await signedInPage(browser, session, '/settings');
+    await page.waitForSelector('#settings-account');
+    await page.click('#settings-account .MuiAccordionSummary-root');
+    await waitForText(page, 'This device');
+    await page.close();
+  });
+});

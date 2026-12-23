@@ -20,7 +20,7 @@ interface TableSpec {
 
 /** Everything that is encrypted. `users.username` is handled separately (it needs a lookup token). */
 export const ENCRYPTED_COLUMNS: Record<string, TableSpec> = {
-  classes: { key: ['id'], columns: ['name', 'teacher', 'room', 'period', 'start_time', 'end_time', 'days', 'day_times', 'semester', 'source_id', 'grade', 'grade_percent', 'category_weights', 'school_name'] },
+  classes: { key: ['id'], columns: ['name', 'teacher', 'room', 'period', 'start_time', 'end_time', 'days', 'day_times', 'semester', 'source_id', 'grade', 'grade_percent', 'category_weights', 'school_name', 'target_percent'] },
   homework: { key: ['id'], columns: ['title', 'description', 'due_date', 'source_id', 'score', 'category', 'flags', 'score_percent', 'stages', 'teacher_note'] },
   exams: { key: ['id'], columns: ['title', 'date', 'start_time', 'end_time', 'location', 'notes', 'weight_percent'] },
   tasks: { key: ['id'], columns: ['title', 'description', 'due_date', 'category', 'stages'] },
@@ -33,6 +33,7 @@ export const ENCRYPTED_COLUMNS: Record<string, TableSpec> = {
   sync_log: { key: ['id'], columns: ['label', 'detail'] },
   powerschool_sync_status: { key: ['user_id'], columns: ['log', 'result', 'error'] },
   api_tokens: { key: ['id'], columns: ['name'] },
+  sessions: { key: ['id'], columns: ['device'] },
 };
 
 const KEY_CHECK = 'key_check';

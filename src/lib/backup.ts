@@ -53,6 +53,10 @@ function num(v: unknown): number | undefined {
   if (typeof v !== 'number' || !Number.isFinite(v)) throw new BackupError('The backup file has a number that is not valid.');
   return v;
 }
+function targetPercent(v: unknown): number | undefined {
+  const n = num(v);
+  return n !== undefined && n >= 1 && n <= 100 ? n : undefined;
+}
 function bool(v: unknown): boolean {
   return v === true;
 }
@@ -97,7 +101,7 @@ function cls(r: unknown): SchoolClass {
     sourceId: optStr(o.sourceId), grade: optStr(o.grade, 10), gradePercent: num(o.gradePercent),
     categoryWeights: numRecord(o.categoryWeights),
     weightSource: (['scraped', 'manual'] as const).find((x) => x === o.weightSource),
-    isAp: bool(o.isAp), sortOrder: num(o.sortOrder), schoolName: optStr(o.schoolName),
+    isAp: bool(o.isAp), targetPercent: targetPercent(o.targetPercent), sortOrder: num(o.sortOrder), schoolName: optStr(o.schoolName),
   };
 }
 function hw(r: unknown): Homework {
