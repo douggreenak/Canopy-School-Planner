@@ -9,6 +9,7 @@ import puppeteer from 'puppeteer-core';
 import type { Browser, Page } from 'puppeteer-core';
 import chromium from '@sparticuz/chromium-min';
 import { existsSync } from 'fs';
+import { join } from 'path';
 import type { SchoolClass, Homework } from '@/types';
 import { v4 as uuid } from 'uuid';
 
@@ -59,6 +60,23 @@ function findLocalChrome(): string | null {
   return null;
 }
 
+// The compressed browser ships with the deployment (next.config.ts traces these
+// files in from @sparticuz/chromium, the same version as chromium-min). The
+// GitHub release is only a fallback for a build that left them out.
+const BUNDLED_CHROMIUM = join(process.cwd(), 'node_modules/@sparticuz/chromium/bin');
+const CHROMIUM_PACK_URL = 'https://github.com/Sparticuz/chromium/releases/download/v148.0.0/chromium-v148.0.0-pack.x64.tar';
+
+export async function serverlessChromiumPath(): Promise<string> {
+  if (existsSync(join(BUNDLED_CHROMIUM, 'chromium.br'))) {
+    try {
+      return await chromium.executablePath(BUNDLED_CHROMIUM);
+    } catch (e) {
+      console.warn('[PowerSchool] bundled Chromium failed to unpack, downloading instead:', (e as Error).message);
+    }
+  }
+  return chromium.executablePath(CHROMIUM_PACK_URL);
+}
+
 export async function launchBrowser() {
   const localChrome = findLocalChrome();
   if (localChrome) {
@@ -68,12 +86,11 @@ export async function launchBrowser() {
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
     });
   }
-  // Serverless environment (Vercel/Lambda) — download Chromium to /tmp on cold start,
-  // then reuse it on warm invocations. URL must match the installed chromium-min version.
-  const chromiumUrl = 'https://github.com/Sparticuz/chromium/releases/download/v148.0.0/chromium-v148.0.0-pack.x64.tar';
+  // Serverless environment (Vercel/Lambda): unpacked to /tmp on a cold start,
+  // then reused by warm invocations.
   return puppeteer.launch({
     headless: true,
-    executablePath: await chromium.executablePath(chromiumUrl),
+    executablePath: await serverlessChromiumPath(),
     args: chromium.args,
   });
 }

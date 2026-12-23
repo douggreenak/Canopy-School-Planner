@@ -32,6 +32,10 @@ const nextConfig: NextConfig = {
   // doesn't use every core (it once pinned a laptop at 100%). Unset elsewhere.
   ...(process.env.CANOPY_LOW_CPU ? { experimental: { cpus: 3, webpackBuildWorker: true } } : {}),
   serverExternalPackages: ['puppeteer-core', '@sparticuz/chromium-min', 'mysql2'],
+  // The browser the sync launches (see src/lib/powerschool.ts). Nothing imports
+  // these files, so the build has to be told to include them.
+  // Matched as a substring, so this covers every route under /api/powerschool.
+  outputFileTracingIncludes: { '/api/powerschool': ['./node_modules/@sparticuz/chromium/bin/**/*'] },
   async headers() {
     return [
       { source: '/:path*', headers: securityHeaders },
