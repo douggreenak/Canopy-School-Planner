@@ -477,8 +477,12 @@ async function loginToPowerSchool(browser: Browser, creds: PowerSchoolCredential
   // Race: whichever resolves first — navigation or a visible error alert
   await Promise.race([navigationPromise, errorPromise]);
 
-  // Give the DOM a moment to settle regardless of which promise won
-  await new Promise((r) => setTimeout(r, 800));
+  // Give the DOM a moment to settle regardless of which promise won. The login
+  // form being gone means we're in, so there's nothing left to wait for; if it
+  // stays, allow the full moment for an error message to appear.
+  await page
+    .waitForFunction(() => !document.querySelector('#fieldAccount, #fieldPassword'), { timeout: 800 })
+    .catch(() => null);
 
   // Check for login errors. Stylesheets are blocked on this page, so CSS can't
   // tell us which alerts are actually shown — a hidden, pre-rendered alert box
