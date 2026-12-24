@@ -634,6 +634,8 @@ export async function scrapePowerSchool(
       expression: string;
       sourceId: string;
       termFrns: TermFrn[];
+      absences?: number;
+      tardies?: number;
     };
 
     // Pick the "display" term for a class — the one whose grade we show and
@@ -716,6 +718,8 @@ export async function scrapePowerSchool(
           expression: string;
           sourceId: string;
           termFrns: TermFrnInner[];
+          absences?: number;
+          tardies?: number;
         }[] = [];
 
         // =================================================
@@ -951,7 +955,35 @@ export async function scrapePowerSchool(
           // combo of name + period is stable across an entire school year.
           const sourceId = `${name.toLowerCase()}||${period}`;
 
+          // --- Attendance totals ---
+          // The week-by-week columns above make cell numbers differ between
+          // the header and data rows, but Absences and Tardies sit at the
+          // right-hand end, so count positions (with colspans) from there.
+          const attendance = (label: RegExp): number | undefined => {
+            for (const r of allRows) {
+              if (r === row) break;
+              let fromEnd = 0;
+              for (const cell of Array.from(r.cells).reverse()) {
+                if (label.test((cell.textContent || '').trim())) {
+                  let at = 0;
+                  for (const data of Array.from(rowCells).reverse()) {
+                    if (at === fromEnd) {
+                      const text = (data.textContent || '').trim();
+                      return /^\d{1,3}$/.test(text) ? Number(text) : undefined;
+                    }
+                    at += data.colSpan || 1;
+                  }
+                  return undefined;
+                }
+                fromEnd += cell.colSpan || 1;
+              }
+            }
+            return undefined;
+          };
+
           results.push({
+            absences: attendance(/^absences?$/i),
+            tardies: attendance(/^tard(y|ies)$/i),
             name,
             teacher,
             teacherEmail,
@@ -1961,6 +1993,9 @@ export async function scrapePowerSchool(
         sourceId: c.sourceId,
         grade: best?.grade || undefined,
         gradePercent: best?.gradePercent ?? undefined,
+        // Left off when not found, so a page without them keeps the last counts.
+        ...(c.absences !== undefined && { absences: c.absences }),
+        ...(c.tardies !== undefined && { tardies: c.tardies }),
       };
       // If we had a matched matrix entry for this class, record it under
       // the scraped class id so callers (the API route) can map it to the

@@ -386,7 +386,7 @@ All dates are `YYYY-MM-DD`; times are `HH:MM` (24-hour); timestamps are ISO stri
 ```json
 { "id": "…", "name": "AP Pre-Calculus S1", "teacher": "…", "room": "…", "period": 3,
   "startTime": "08:10", "endTime": "09:00", "days": [1,2,3,4,5], "semester": "S1",
-  "grade": "A", "gradePercent": 94.2, "categoryWeights": null, "isAp": true, "schoolName": null }
+  "grade": "A", "gradePercent": 94.2, "categoryWeights": null, "isAp": true, "schoolName": null, "absences": 2, "tardies": 0 }
 ```
 
 **Assignment** (synced homework — content is managed by the school sync; only completion can be changed)

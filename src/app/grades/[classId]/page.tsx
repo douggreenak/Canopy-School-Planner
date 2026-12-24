@@ -23,6 +23,7 @@ const WhatIfDialog = dynamic(() => import('@/components/WhatIfDialog'), { ssr: f
 const TargetGrade = dynamic(() => import('@/components/TargetGrade'), { ssr: false });
 const FinalGradeDialog = dynamic(() => import('@/components/FinalGradeDialog'), { ssr: false });
 const AssignmentGradeSimulatorDialog = dynamic(() => import('@/components/AssignmentGradeSimulatorDialog'), { ssr: false });
+import { attendanceText } from '@/lib/attendance';
 import { mostImpactfulAssignment, applyOverrides, overrideKey, projectGrade, pooledPercent, pointsPossible } from '@/lib/gradeEngine';
 import { useGradeSandbox } from '@/lib/useGradeSandbox';
 import Dialog from '@mui/material/Dialog';
@@ -434,6 +435,10 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
             ? `Grade weights: ${Object.entries(cls.categoryWeights).map(([k, v]) => `${k} ${v}%`).join(' · ')}`
             : 'No category weights for this class (graded on total points, or not synced yet — run Sync to check).'}
         </Typography>
+      )}
+
+      {cls && attendanceText(cls) && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>Attendance in PowerSchool: {attendanceText(cls)}</Typography>
       )}
 
       {sandboxOn && (

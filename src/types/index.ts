@@ -25,6 +25,9 @@ export interface SchoolClass {
   // The student's own goal for this class (1-100); the grade pages warn below it.
   // Only setClassTarget writes it, so class edits and syncs leave it alone.
   targetPercent?: number;
+  // Counts from PowerSchool's Absences and Tardies columns. Only a sync writes them.
+  absences?: number;
+  tardies?: number;
   // Assignment category weights, e.g. { "Tests": 40, "Homework": 20 }.
   // 'manual' means the user has edited these via the UI — once set, sync
   // never overwrites them again (see syncClassesFromSource in db.ts).

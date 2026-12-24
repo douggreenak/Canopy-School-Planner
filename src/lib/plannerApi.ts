@@ -30,6 +30,7 @@ export const serializeClass = (c: SchoolClass) => ({
   startTime: c.startTime, endTime: c.endTime, days: c.days, semester: c.semester,
   grade: c.grade ?? null, gradePercent: c.gradePercent ?? null,
   categoryWeights: c.categoryWeights ?? null, isAp: !!c.isAp, schoolName: c.schoolName ?? null,
+  absences: c.absences ?? null, tardies: c.tardies ?? null,
 });
 
 export const serializeAssignment = (h: Homework, className?: string) => ({

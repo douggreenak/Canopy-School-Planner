@@ -27,6 +27,7 @@ import GradingIcon from '@mui/icons-material/Grading';
 import EditIcon from '@mui/icons-material/Edit';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import BlockIcon from '@mui/icons-material/Block';
+import { attendanceText } from '@/lib/attendance';
 import type { ScheduleEntry, ScheduleDisruption } from '@/types';
 import { useEnterConfirm } from '@/lib/hooks';
 
@@ -260,6 +261,9 @@ export default function ClassDetailDialog({ open, onClose, entry, date, disrupti
                 <Typography variant="body2" sx={{ fontWeight: 500 }}>
                   {classInfo.gradePercent.toFixed(1)}% {classInfo.grade ? `· ${classInfo.grade}` : ''}
                 </Typography>
+              )}
+              {attendanceText(classInfo) && (
+                <Typography variant="body2" color="text.secondary">{attendanceText(classInfo)}</Typography>
               )}
             </Stack>
           )}

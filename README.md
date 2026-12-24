@@ -77,6 +77,7 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **Offline view** — once you have opened Canopy, it still shows today's classes and your open to-dos without a connection (the copy stays on the device until you sign out)
 - **Notifications** — opt-in browser push, per device: new or changed grades and newly missing work after a sync, and a late-afternoon reminder of what is due tomorrow (see [Notifications](#notifications))
 - **Search** — find any class, assignment, task or exam from anywhere: the sidebar, `/`, or Ctrl/⌘+K
+- **Attendance** — absences and tardies per class, as PowerSchool counts them
 - **Calendar feed** — subscribe from Apple or Google Calendar (Settings → Calendar)
 - **Disruptions** — early out, late start, no school, assembly, 1-6, different-day swap, and **Custom**: a drag-and-drop day builder (start from a normal weekday, 1-6 or early out; drag blocks to move, drag edges to resize, cancel what doesn't meet). In Lathrop Mode an early out is always the official 1-6 Early Out Bell Schedule — no time to pick. One-click **break presets** (summer, Thanksgiving, winter, spring) pre-fill the dates
 - **Exams** — upcoming exam list with countdown and grade-impact preview

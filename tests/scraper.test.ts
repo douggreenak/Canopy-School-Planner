@@ -13,11 +13,13 @@ const page = (body: string) => `<!DOCTYPE html><html><body>${body}</body></html>
 const login = page(`<form method="post" action="/login">
   <input id="fieldAccount" name="account"><input id="fieldPassword" name="pw" type="password">
   <button id="btn-enter-sign-in" type="submit">Sign In</button></form>`);
-const row = (period: string, frn: string, grade: string, name: string) => `<tr><td>${period}</td>
-  <td><a href="scores.html?frn=${frn}&fg=S1">${grade}</a></td>
-  <td><b>${name}</b> <a href="mailto:t@example.org">Email Smith, Pat</a> - Rm: 12</td></tr>`;
-const home = page(`<div id="content-main"><table><tr><th>Exp</th><th>S1</th><th>Course</th></tr>
-  ${row('1(A)', '001', 'A 95.5', 'Biology')}${row('2(A)', '002', 'B 84', 'World History')}</table></div>`);
+const row = (period: string, frn: string, grade: string, name: string, absences = '0', tardies = '0') => `<tr><td>${period}</td>
+  <td>-</td><td>A</td><td><a href="scores.html?frn=${frn}&fg=S1">${grade}</a></td>
+  <td><b>${name}</b> <a href="mailto:t@example.org">Email Smith, Pat</a> - Rm: 12</td>
+  <td><a href="attendancedates.html?frn=${frn}">${absences}</a></td><td>${tardies}</td></tr>`;
+const home = page(`<div id="content-main"><table><tr><th rowspan="2">Exp</th><th colspan="2">This Week</th><th rowspan="2">S1</th><th rowspan="2">Course</th>
+  <th rowspan="2">Absences</th><th rowspan="2">Tardies</th></tr><tr><th>M</th><th>T</th></tr>
+  ${row('1(A)', '001', 'A 95.5', 'Biology', '3', '1')}${row('2(A)', '002', 'B 84', 'World History')}</table></div>`);
 // Like the real skins that fill the assignments in with a request after the page
 // (here, 350 ms later): the header is on screen before any row is.
 const scores = (frn: string) => page(`<table id="scoresTableAssignments">
@@ -61,6 +63,7 @@ describe('PowerSchool scraper', () => {
       ['Biology', 1, 'A', 95.5, '12'],
       ['World History', 2, 'B', 84, '12'],
     ]);
+    expect(result.classes.map((c) => [c.absences, c.tardies])).toEqual([[3, 1], [0, 0]]);
     expect(result.assignments.map((a) => a.title).sort()).toEqual(['Worksheet 001-1', 'Worksheet 001-2', 'Worksheet 002-1', 'Worksheet 002-2']);
   });
 

@@ -599,6 +599,8 @@ async function createSchema(): Promise<void> {
   // Columns that can hold ciphertext start out as MEDIUMTEXT: the encryption
   // setup only re-checks column types every few hours.
   await addColumnIfMissing('classes', 'target_percent', 'MEDIUMTEXT');
+  await addColumnIfMissing('classes', 'absences', 'MEDIUMTEXT');
+  await addColumnIfMissing('classes', 'tardies', 'MEDIUMTEXT');
   await addColumnIfMissing('sessions', 'device', 'MEDIUMTEXT');
   await addColumnIfMissing('sessions', 'created_ms', 'BIGINT'); // epoch ms
   await addColumnIfMissing('sessions', 'last_seen_ms', 'BIGINT');
@@ -738,6 +740,8 @@ function dbToClass(row: Record<string, unknown>): SchoolClass {
     weightSource: (row.weight_source as SchoolClass['weightSource']) ?? undefined,
     isAp: Boolean(row.is_ap),
     targetPercent: row.target_percent ? Number(row.target_percent) : undefined,
+    absences: row.absences != null && row.absences !== '' ? Number(row.absences) : undefined,
+    tardies: row.tardies != null && row.tardies !== '' ? Number(row.tardies) : undefined,
     sortOrder: row.sort_order != null ? Number(row.sort_order) : undefined,
     schoolName: (row.school_name as string) || undefined,
   };
@@ -2620,13 +2624,13 @@ export async function syncClassesFromSource(
           });
         }
 
-        if (!unchanged(prior, merged, ['name', 'teacher', 'room', 'color', 'period', 'startTime', 'endTime', 'days', 'dayTimes', 'semester', 'source', 'sourceId', 'grade', 'gradePercent', 'categoryWeights', 'weightSource', 'isAp'])) {
+        if (!unchanged(prior, merged, ['name', 'teacher', 'room', 'color', 'period', 'startTime', 'endTime', 'days', 'dayTimes', 'semester', 'source', 'sourceId', 'grade', 'gradePercent', 'categoryWeights', 'weightSource', 'isAp', 'absences', 'tardies'])) {
           writeQueries.push({
             sql: `UPDATE classes SET
                     name = ?, teacher = ?, room = ?, color = ?, period = ?,
                     start_time = ?, end_time = ?, days = ?, day_times = ?,
                     semester = ?, source = ?, source_id = ?, grade = ?,
-                    grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?
+                    grade_percent = ?, category_weights = ?, weight_source = ?, is_ap = ?, absences = ?, tardies = ?
                   WHERE id = ? AND user_id = ?`,
             params: [
               s('name', merged.name), s('teacher', merged.teacher), s('room', merged.room), merged.color, s('period', merged.period),
@@ -2636,6 +2640,7 @@ export async function syncClassesFromSource(
               s('grade_percent', merged.gradePercent),
               s('category_weights', merged.categoryWeights ? JSON.stringify(merged.categoryWeights) : null),
               merged.weightSource ?? null, merged.isAp ?? false ? 1 : 0,
+              s('absences', merged.absences), s('tardies', merged.tardies),
               merged.id, userId,
             ],
           });
@@ -2645,8 +2650,8 @@ export async function syncClassesFromSource(
         updated++;
       } else {
         writeQueries.push({
-          sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO classes (id, user_id, name, teacher, room, color, period, start_time, end_time, days, day_times, semester, source, source_id, grade, grade_percent, category_weights, weight_source, is_ap, school_name, absences, tardies)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           params: [
             cls.id, userId, s('name', cls.name), s('teacher', cls.teacher), s('room', cls.room), cls.color, s('period', cls.period),
             s('start_time', cls.startTime), s('end_time', cls.endTime), s('days', JSON.stringify(cls.days)),
@@ -2655,6 +2660,7 @@ export async function syncClassesFromSource(
             s('grade', cls.grade), s('grade_percent', cls.gradePercent),
             s('category_weights', cls.categoryWeights ? JSON.stringify(cls.categoryWeights) : null),
             cls.weightSource ?? null, cls.isAp ?? detectApFromName(cls.name) ? 1 : 0, s('school_name', options.school),
+            s('absences', cls.absences), s('tardies', cls.tardies),
           ],
         });
         idMap.set(cls.id, cls.id);

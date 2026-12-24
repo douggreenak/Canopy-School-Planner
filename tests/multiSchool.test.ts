@@ -61,6 +61,22 @@ describe('additional schools', () => {
   });
 });
 
+describe('attendance', () => {
+  it('saves what a sync read, updates it, and keeps it when a sync reads none', async () => {
+    const art = ps('Art', 'art1', 3);
+    const counts = async () => {
+      const c = (await db.getClasses(userId)).find((x) => x.name === 'Art')!;
+      return [c.absences, c.tardies];
+    };
+    await db.syncClassesFromSource('powerschool', [{ ...art, absences: 2, tardies: 0 }], userId);
+    expect(await counts()).toEqual([2, 0]);
+    await db.syncClassesFromSource('powerschool', [{ ...art, absences: 3, tardies: 1 }], userId);
+    expect(await counts()).toEqual([3, 1]);
+    await db.syncClassesFromSource('powerschool', [art], userId);
+    expect(await counts()).toEqual([3, 1]);
+  });
+});
+
 describe('sync safety', () => {
   it('writes nothing when one write in the batch fails', async () => {
     const insert = (id: string) => ({
