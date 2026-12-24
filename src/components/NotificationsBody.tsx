@@ -81,7 +81,7 @@ export default function NotificationsBody() {
     <Stack spacing={1.5} sx={{ alignItems: 'flex-start' }}>
       <Typography variant="body2" color="text.secondary">
         Notifications are set up per device and never show your scores. Grade and missing-work alerts arrive after a
-        sync. Times are in your school's timezone and can be up to an hour late.
+        sync. Times are in your school&apos;s timezone and can be up to an hour late.
       </Typography>
       <Stack direction="row" spacing={1}>
         <Button variant={on ? 'outlined' : 'contained'} disabled={busy || on === null || !userId} onClick={toggle}>
