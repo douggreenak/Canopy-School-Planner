@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -8,6 +8,18 @@ import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import { targetPlan, MAX_PERFECT, type TargetStep } from '@/lib/targetPlan';
+import type { Homework } from '@/types';
+
+function sentence({ category, points, needed, perfects }: TargetStep, below: boolean): string {
+  const what = `${category ? `${category}: ` : ''}next ${points ? `${points}-point ` : ''}assignment`;
+  if (needed === 0) return `${what} can score anything and you stay on target.`;
+  if (needed !== null) return `${what} needs at least ${needed}% to ${below ? 'reach' : 'stay at'} your target.`;
+  return perfects
+    ? `${what}: one isn't enough; it would take ${perfects} scores of 100%.`
+    : `${what}: more than ${MAX_PERFECT} perfect scores would be needed.`;
+}
 
 interface Props {
   classId: string;
@@ -15,10 +27,12 @@ interface Props {
   /** The real grade — pretend (sandbox) grades don't count toward the goal. */
   grade?: number;
   onSaved: () => void;
+  homework: Homework[];
+  weights?: Record<string, number>;
 }
 
 /** The target-grade button for a class, with a warning while the grade is below it. */
-export default function TargetGrade({ classId, target, grade, onSaved }: Props) {
+export default function TargetGrade({ classId, target, grade, onSaved, homework, weights }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -26,6 +40,10 @@ export default function TargetGrade({ classId, target, grade, onSaved }: Props) 
   const value = Number(draft);
   const valid = draft.trim() !== '' && value >= 1 && value <= 100;
   const below = target != null && grade != null && grade < target;
+  const plan = useMemo(
+    () => (target != null && grade != null ? targetPlan(homework, weights ?? {}, grade, target) : []),
+    [homework, weights, grade, target],
+  );
 
   const save = async (next: number | null) => {
     setSaving(true);
@@ -47,6 +65,13 @@ export default function TargetGrade({ classId, target, grade, onSaved }: Props) 
         <Alert severity="warning" sx={{ mb: 1 }}>
           Your grade is {(target - grade).toFixed(1)}% below your {target}% target.
         </Alert>
+      )}
+      {plan.length > 0 && (
+        <Box sx={{ mb: 1 }}>
+          {plan.map((step) => (
+            <Typography key={step.category} variant="body2" color="text.secondary">{sentence(step, below)}</Typography>
+          ))}
+        </Box>
       )}
       <Button size="small" onClick={() => { setDraft(target != null ? String(target) : ''); setError(''); setOpen(true); }}>
         {target != null ? `Target: ${target}% · Change` : 'Set a target grade'}

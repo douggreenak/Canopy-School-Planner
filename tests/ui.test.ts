@@ -294,6 +294,9 @@ describe('target grade and signed-in devices', () => {
     await page.type('[role="dialog"] input', '90');
     await clickButton(page, 'Save', '[role="dialog"]');
     await waitForText(page, 'Your grade is 6.0% below your 90% target.');
+    await api.post('/api/homework', { id: `hw-${Date.now()}`, classId: cls.id, title: 'Quiz', description: '', dueDate: '', completed: false, priority: 'medium', source: 'powerschool', score: '42/50', scorePercent: 84 });
+    await page.reload({ waitUntil: 'networkidle2' });
+    await waitForText(page, 'it would take');
     await page.close();
   });
 

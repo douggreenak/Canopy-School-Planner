@@ -86,7 +86,7 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **PowerSchool sync** — headless Chromium scrapes your portal and imports classes, assignments, and grades automatically
 - **Category-weight transparency** — shows per-category grade (Tests, Homework, etc.) with most-impactful-assignment callout
 - **Grade velocity alerts** — chips on grade cards show week-over-week change (↑2.1% / ↓0.8%)
-- **Target grades** — set a goal per class; a warning shows while the grade is below it
+- **Target grades** — set a goal per class; a warning shows while the grade is below it, with the score your next assignment in each category needs to reach (or keep) it
 - **Missing-work triage** — cross-class panel ranked by grade impact ("Lab Report 3 — could cost up to 5.2%")
 - **What-if calculator** — pick a category and hypothetical score; see projected grade live
 - **Final Exam Calculator** — enter final exam weight; instantly see what score you need for A, B, C, D, with a letter-grade bar and (when you have at least 4 graded quizzes/tests) a bell curve of how likely each letter is. Probabilities are based only on your quiz and test scores; with too little data none is shown

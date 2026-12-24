@@ -515,7 +515,10 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
             </Box>
           )}
 
-          <TargetGrade classId={cls.id} target={cls.targetPercent} grade={cls.gradePercent} onSaved={() => { refetchClasses().catch(() => {}); }} />
+          <TargetGrade classId={cls.id} target={cls.targetPercent} grade={cls.gradePercent} onSaved={() => { refetchClasses().catch(() => {}); }}
+            homework={classHomework}
+            weights={cls.categoryWeights}
+          />
 
           {displayPercent != null && (
             <Box sx={{ mt: 2 }}>
