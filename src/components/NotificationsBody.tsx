@@ -76,6 +76,9 @@ export default function NotificationsBody() {
         {on && <Button disabled={busy} onClick={test}>Send a test</Button>}
       </Stack>
       {message && <Alert severity={message.severity}>{message.text}</Alert>}
+      {on && settings && !KINDS.some(([key]) => String((settings as Record<string, unknown>)[key]) === 'true') && (
+        <Alert severity="info">Switch on what you want to be told about below. Nothing is sent until you do.</Alert>
+      )}
       <Stack>
         {KINDS.map(([key, label]) => (
           <FormControlLabel
@@ -83,7 +86,7 @@ export default function NotificationsBody() {
             label={label}
             control={(
               <Switch
-                checked={String((settings as Record<string, unknown> | null)?.[key]) !== 'false'}
+                checked={String((settings as Record<string, unknown> | null)?.[key]) === 'true'}
                 disabled={!settings}
                 onChange={(e) => run(async () => {
                   await apiPost<object>('/api/settings', { key, value: String(e.target.checked) });

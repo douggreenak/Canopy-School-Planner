@@ -11,7 +11,8 @@ import type { SchoolClass, Homework } from '@/types';
 
 export interface Message { title: string; body: string; url: string; tag: string }
 
-const off = (settings: object, key: string) => String((settings as Record<string, unknown>)[key]) === 'false';
+// Every kind is opt-in: nothing is sent until the student switches it on.
+const wants = (settings: object, key: string) => String((settings as Record<string, unknown>)[key]) === 'true';
 
 /** "A, B, C +2 more" */
 function list(names: string[]): string {
@@ -59,7 +60,7 @@ export function changeMessages(before: Records, after: Records, settings: object
   const classNames = new Map(after.classes.map((c) => [c.id, c.name]));
   const messages: Message[] = [];
 
-  if (!off(settings, 'notifyGrades')) {
+  if (wants(settings, 'notifyGrades')) {
     const graded = after.classes
       .filter((c) => {
         const old = oldClasses.get(keyOf(c));
@@ -76,7 +77,7 @@ export function changeMessages(before: Records, after: Records, settings: object
     if (graded.length > 0) messages.push({ title: 'New grades', body: list(graded), url: '/grades', tag: 'grades' });
   }
 
-  if (!off(settings, 'notifyMissing')) {
+  if (wants(settings, 'notifyMissing')) {
     const missing = synced(after).filter((h) => {
       const old = oldWork.get(keyOf(h));
       return isMissing(h) && !(old && isMissing(old));
@@ -123,7 +124,7 @@ export function tomorrowIn(timeZone: string, now = new Date()): string {
 export async function sendDueReminder(userId: string, now = new Date()): Promise<boolean> {
   if ((await getPushSubscriptions(userId)).length === 0) return false;
   const settings = await getSettings(userId) as Record<string, unknown>;
-  if (off(settings, 'notifyDue')) return false;
+  if (!wants(settings, 'notifyDue')) return false;
   const date = tomorrowIn(String(settings.timezone || 'America/Anchorage'), now);
   if (settings.lastDueReminder === date) return false;
 

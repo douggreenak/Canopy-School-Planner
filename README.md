@@ -213,7 +213,7 @@ On Vercel, PowerSchool routes use a 280-second maximum duration (set in `vercel.
 
 ## Notifications
 
-Turn them on in **Settings → Notifications**, separately on each device. On an iPhone or iPad, add Canopy to the Home Screen first and open it from there (iOS only allows web push for installed apps).
+Everything is off until you opt in. In **Settings → Notifications**, turn notifications on for each device, then switch on the kinds you want. On an iPhone or iPad, add Canopy to the Home Screen first and open it from there (iOS only allows web push for installed apps).
 
 - **New or changed grades** and **newly missing assignments** are sent when a sync finds them. Scheduled syncs run early in the morning, so these can arrive then.
 - **Due tomorrow** is sent once a day at about 01:00 UTC (4 PM Alaska standard time, 5 PM daylight time), listing exams and your own unfinished homework and tasks.

@@ -13,12 +13,13 @@ const { changeMessages, sendDueReminder, sendToUser, tomorrowIn } = await import
 const { isPushEndpoint } = await import('./pushEndpoint');
 
 const cls = (grade: number) => ({ id: 'c', sourceId: 'math', name: 'Math', source: 'powerschool', gradePercent: grade }) as SchoolClass;
+const ALL = { notifyGrades: 'true', notifyMissing: 'true', notifyDue: 'true' };
 const work = (title: string, extra: Partial<Homework> = {}) => ({ id: title, sourceId: title, classId: 'c', title, source: 'powerschool', completed: false, ...extra }) as Homework;
 
 beforeEach(() => {
   vi.clearAllMocks();
   db.getPushSubscriptions.mockResolvedValue([{ endpoint: 'https://fcm.googleapis.com/a', p256dh: 'k', auth: 'a' }]);
-  db.getSettings.mockResolvedValue({ timezone: 'America/Anchorage' });
+  db.getSettings.mockResolvedValue({ ...ALL, timezone: 'America/Anchorage' });
   db.getHomework.mockResolvedValue([]);
   db.getExams.mockResolvedValue([]);
   db.getTasks.mockResolvedValue([{ title: 'Essay', dueDate: '2026-09-11', completed: false }]);
@@ -30,15 +31,17 @@ describe('changeMessages', () => {
   const after = { classes: [cls(85)], homework: [work('Quiz', { flags: 'Missing' }), work('Lab', { scorePercent: 80 })] };
 
   it('reports new grades and newly missing work, without any scores', () => {
-    const messages = changeMessages(before, after, {});
+    const messages = changeMessages(before, after, ALL);
     expect(messages.map((m) => [m.title, m.body])).toEqual([['New grades', 'Math'], ['Marked missing', 'Quiz']]);
     expect(JSON.stringify(messages)).not.toMatch(/\d\d%|85|90/);
   });
 
-  it('honours the switches, and says nothing about no change or a first sync', () => {
+  it('sends only what was switched on, and nothing about no change or a first sync', () => {
+    expect(changeMessages(before, after, {})).toEqual([]);
+    expect(changeMessages(before, after, { notifyMissing: 'true' }).map((m) => m.tag)).toEqual(['missing']);
     expect(changeMessages(before, after, { notifyGrades: 'false', notifyMissing: 'false' })).toEqual([]);
-    expect(changeMessages(after, after, {})).toEqual([]);
-    expect(changeMessages({ classes: [], homework: [] }, after, {})).toEqual([]);
+    expect(changeMessages(after, after, ALL)).toEqual([]);
+    expect(changeMessages({ classes: [], homework: [] }, after, ALL)).toEqual([]);
   });
 });
 
@@ -55,9 +58,11 @@ describe('due reminders', () => {
     expect(JSON.parse(send.mock.calls[0][1])).toMatchObject({ title: 'Due tomorrow', body: 'Essay' });
     expect(db.setSetting).toHaveBeenCalledWith('lastDueReminder', '2026-09-11', 'u');
 
-    db.getSettings.mockResolvedValue({ lastDueReminder: '2026-09-11' });
+    db.getSettings.mockResolvedValue({ ...ALL, lastDueReminder: '2026-09-11' });
     expect(await sendDueReminder('u', evening)).toBe(false);
     db.getSettings.mockResolvedValue({});
+    expect(await sendDueReminder('u', evening)).toBe(false); // not switched on
+    db.getSettings.mockResolvedValue(ALL);
     db.getTasks.mockResolvedValue([]);
     expect(await sendDueReminder('u', evening)).toBe(false);
   });
