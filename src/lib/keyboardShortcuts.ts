@@ -40,6 +40,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'General',
     items: [
+      { keys: ['/'], description: 'Search (also Ctrl or ⌘ + K)' },
       { keys: ['?'], description: 'Show this keyboard shortcuts panel' },
       { keys: ['Esc'], description: 'Close the open dialog or menu' },
       { keys: ['Tab'], description: 'Move focus to the next control' },

@@ -355,3 +355,19 @@ describe('notifications section', () => {
     await page.close();
   });
 });
+
+describe('search', () => {
+  it('opens with the keyboard and jumps to a result', async () => {
+    const { session, api, classes } = await seededUser(false);
+    await api.post('/api/tasks', { id: `find-${Date.now()}`, title: 'Find the telescope', description: '', dueDate: '', completed: false, priority: 'medium', category: 'General', classId: classes[0].id });
+    const page = await signedInPage(browser, session, '/classes');
+    await waitForText(page, classes[0].name);
+    await page.keyboard.press('/');
+    await page.waitForSelector('input[aria-label="Search"]');
+    await page.type('input[aria-label="Search"]', 'telescope');
+    await waitForText(page, 'Find the telescope');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.location.pathname === '/tasks', { timeout: 15000 });
+    await page.close();
+  });
+});

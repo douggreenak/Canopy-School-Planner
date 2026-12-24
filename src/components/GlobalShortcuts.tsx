@@ -24,9 +24,22 @@ export default function GlobalShortcuts() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      // Ctrl/Cmd+K opens search from anywhere, even from inside a text box.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        window.dispatchEvent(new Event('open-search'));
+        return;
+      }
+
       // Never hijack a modified key (browser/OS shortcuts, e.g. Cmd+F) or
       // anything typed into a real input.
       if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        window.dispatchEvent(new Event('open-search'));
+        return;
+      }
 
       if (e.key === '?') {
         e.preventDefault();

@@ -26,6 +26,7 @@ import QuizIcon from '@mui/icons-material/Quiz';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
 import TuneIcon from '@mui/icons-material/Tune';
 import HistoryIcon from '@mui/icons-material/History';
+import SearchIcon from '@mui/icons-material/Search';
 import TimelineIcon from '@mui/icons-material/Timeline';
 import LogoutIcon from '@mui/icons-material/Logout';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
@@ -48,6 +49,7 @@ import CircularProgress from '@mui/material/CircularProgress';
 // after hydration instead, with zero visual difference (Modal already
 // renders null while closed either way).
 const SetupWizard = dynamic(() => import('@/components/SetupWizard'), { ssr: false });
+const SearchDialog = dynamic(() => import('@/components/SearchDialog'), { ssr: false });
 const OutageScreen = dynamic(() => import('@/components/OutageScreen'));
 const LoginScreen = dynamic(() => import('@/components/LoginScreen'), {
   // Only matters for a client-side-only mount (e.g. right after Sign Out,
@@ -343,6 +345,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     router.push('/');
   };
 
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  useEffect(() => {
+    const handler = () => setSearchOpen(true);
+    window.addEventListener('open-search', handler);
+    return () => window.removeEventListener('open-search', handler);
+  }, []);
+
   if (currentUser === null)  return <LoadingFrame />;
   if (currentUser === 'outage') return <OutageScreen onRecovered={(user) => setCurrentUser(user ?? false)} />;
   if (currentUser === false) return (
@@ -427,6 +437,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       <Divider />
 
+      <Box sx={{ px: collapsed && !isMobile ? 0.5 : 1, pt: 1 }}>
+        <ListItemButton
+          aria-label="Search"
+          onClick={() => { setSearchOpen(true); setMobileOpen(false); }}
+          sx={{ justifyContent: collapsed && !isMobile ? 'center' : 'flex-start', px: collapsed && !isMobile ? 1 : 2, minHeight: 44 }}
+        >
+          <ListItemIcon sx={{ minWidth: collapsed && !isMobile ? 0 : 40, color: 'text.secondary', justifyContent: 'center' }}>
+            <SearchIcon />
+          </ListItemIcon>
+          {(!collapsed || isMobile) && <ListItemText primary="Search" slotProps={{ primary: { sx: { fontSize: '0.875rem' } } }} />}
+        </ListItemButton>
+      </Box>
+
       {/* Nav items */}
       <Box sx={{ flex: 1, overflow: 'auto' }}>
         <Suspense fallback={<NavListFallback onItemClick={handleNavClick} collapsed={collapsed && !isMobile} />}>
@@ -496,6 +519,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       />
       <OfflineSupport />
       <GlobalShortcuts />
+      {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       {/* Mobile top bar */}
@@ -509,6 +533,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Typography variant="h6" noWrap sx={{ fontWeight: 600, flex: 1, color: 'primary.main', letterSpacing: '-0.3px' }}>
               Canopy
             </Typography>
+            <IconButton onClick={() => setSearchOpen(true)} size="small" sx={{ color: 'text.secondary', mr: 1 }} aria-label="Search">
+              <SearchIcon fontSize="small" />
+            </IconButton>
             <Box sx={{ mr: 1 }}>
               <SaveStatusIcon />
             </Box>

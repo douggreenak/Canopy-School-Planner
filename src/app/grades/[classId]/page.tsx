@@ -111,6 +111,12 @@ export default function GradeDetailPage({ params }: { params: Promise<{ classId:
   const [syncReminderOpen, setSyncReminderOpen] = useState(false);
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' | 'info' }>({ open: false, message: '', severity: 'info' });
   const [query, setQuery] = useState('');
+  // A search result links here with the assignment's name.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('q');
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the URL is only readable after mount
+    if (q) setQuery(q);
+  }, []);
   const [sortMode, setSortMode] = useState<'due-desc' | 'due-asc' | 'category'>('due-desc');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
