@@ -23,6 +23,6 @@ describe('searchItems', () => {
   });
 
   it('links a synced assignment to its class, filtered to it', () => {
-    expect(searchItems('cell lab', data)[0].href).toBe('/grades/b?q=Cell%20lab');
+    expect(searchItems('cell lab', data).find((r) => r.kind === 'Assignment')?.href).toBe('/grades/b?q=Cell%20lab');
   });
 });
