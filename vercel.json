@@ -11,6 +11,7 @@
   "crons": [
     { "path": "/api/powerschool/cron", "schedule": "0 12 * * *" },
     { "path": "/api/powerschool/cron", "schedule": "0 13 * * *" },
-    { "path": "/api/powerschool/cron", "schedule": "0 14 * * *" }
+    { "path": "/api/powerschool/cron", "schedule": "0 14 * * *" },
+    { "path": "/api/notifications/cron", "schedule": "0 1 * * *" }
   ]
 }

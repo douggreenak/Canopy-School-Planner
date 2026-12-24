@@ -61,6 +61,7 @@ const LoginScreen = dynamic(() => import('@/components/LoginScreen'), {
 });
 import SaveStatusIndicator, { SaveStatusIcon } from '@/components/SaveStatusIndicator';
 import GlobalShortcuts from '@/components/GlobalShortcuts';
+import { pausePush, resumePush } from '@/lib/pushClient';
 import OfflineSupport from '@/components/OfflineSupport';
 import KeyboardShortcutsModal from '@/components/KeyboardShortcutsModal';
 import { clearClientCache, clearOfflineCopy, apiGet, prefetchAppData, useIOSKeyboardScrollFix } from '@/lib/hooks';
@@ -274,8 +275,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // currentUserId lookup), so this doesn't fire as a separate request.
     apiGet<{ user: CurrentUser | null }>('/api/auth')
       .then((data) => {
-        if (data.user) localStorage.setItem(SIGNED_IN_KEY, '1');
-        else {
+        if (data.user) {
+          localStorage.setItem(SIGNED_IN_KEY, '1');
+          resumePush(data.user.id).catch(() => {});
+        } else {
+          pausePush().catch(() => {});
           localStorage.removeItem(SIGNED_IN_KEY);
           clearOfflineCopy(); // signed out elsewhere, or the session expired
         }
@@ -326,6 +330,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, [currentUser]);
 
   const doLogout = async () => {
+    await pausePush().catch(() => {});
     await fetch('/api/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -344,6 +349,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     <LoginScreen
       onLogin={(user, isNew) => {
         localStorage.setItem(SIGNED_IN_KEY, '1');
+        resumePush(user.id).catch(() => {});
         if (window.location.pathname === '/') prefetchAppData();
         setCurrentUser(user);
         if (isNew && user.role !== 'admin') {

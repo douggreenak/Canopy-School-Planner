@@ -340,3 +340,15 @@ describe('offline view', () => {
     await context.close();
   });
 });
+
+describe('notifications section', () => {
+  it('offers to turn notifications on, with a switch for each kind', async () => {
+    const session = await register();
+    const page = await signedInPage(browser, session, '/settings');
+    await page.waitForSelector('#settings-notifications');
+    await page.click('#settings-notifications .MuiAccordionSummary-root');
+    await waitForText(page, 'Turn on for this device');
+    await waitForText(page, 'A reminder of what is due tomorrow');
+    await page.close();
+  });
+});

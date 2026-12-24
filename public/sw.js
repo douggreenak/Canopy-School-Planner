@@ -31,3 +31,26 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetch(request).catch(() => caches.match('/offline.js')));
   }
 });
+
+// Notifications sent by src/lib/notifications.ts.
+self.addEventListener('push', (event) => {
+  const data = event.data?.json() ?? {};
+  event.waitUntil(self.registration.showNotification(data.title || 'Canopy', {
+    body: data.body,
+    tag: data.tag,
+    icon: '/icon-192.png',
+    data: { url: data.url || '/' },
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || '/', self.location.origin).href;
+  event.waitUntil((async () => {
+    const open = await self.clients.matchAll({ type: 'window' });
+    for (const client of open) {
+      if ('navigate' in client) return (await client.navigate(url))?.focus();
+    }
+    return self.clients.openWindow(url);
+  })());
+});

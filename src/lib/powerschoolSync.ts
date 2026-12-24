@@ -30,6 +30,7 @@ import {
   setSchoolSyncResult,
   type SchoolAccount,
 } from '@/lib/db';
+import { watchForChanges } from '@/lib/notifications';
 
 // A browser crash, dropped connection or navigation timeout is worth one more
 // try — but never a rejected login (retrying would just add a failed login
@@ -77,8 +78,10 @@ export interface PowerSchoolCreds {
  * detached from any HTTP response (inside after(), or from the cron loop).
  */
 export async function runPowerSchoolSync(userId: string, creds: PowerSchoolCreds, syncId: string, sharedBrowser?: Browser): Promise<void> {
+  const notify = await watchForChanges(userId);
   try {
     await runPowerSchoolSyncInner(userId, creds, syncId, sharedBrowser);
+    await notify();
   } finally {
     // Always release, however the sync ended, so the next sync (manual or
     // scheduled) isn't blocked by this one forever.
@@ -255,11 +258,13 @@ async function logSyncFailure(userId: string, syncId: string, message: string): 
  * and in the Sync Log. The caller holds the user's sync lock. Never throws.
  */
 export async function runSchoolSync(userId: string, account: SchoolAccount, syncId: string, sharedBrowser?: Browser): Promise<void> {
+  const notify = await watchForChanges(userId);
   try {
     const result = await scrapeWithRetry(account, sharedBrowser);
     if (result.classes.length === 0) throw new Error('no classes found');
     const { classCount, homeworkCount } = await replaceSchoolAccountData(userId, account.schoolName, result.classes, result.assignments);
     await setSchoolSyncResult(userId, account.id, 'success');
+    await notify();
     await addSyncLogEntries(userId, [{
       syncId, entityType: 'sync', entityId: syncId, changeType: 'none',
       label: `${account.schoolName} synced`,

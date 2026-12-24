@@ -62,6 +62,7 @@ import TimezonePicker from '@/components/TimezonePicker';
 import OtherSchoolsSection from '@/components/OtherSchoolsSection';
 import ApiAccessSection from '@/components/ApiAccessSection';
 import BackupSection from '@/components/BackupSection';
+import NotificationsSection from '@/components/NotificationsSection';
 import SignedInDevices from '@/components/SignedInDevices';
 import type { SchoolClass } from '@/types';
 
@@ -641,6 +642,7 @@ function SettingsInner() {
           { label: 'PowerSchool', id: 'settings-powerschool' },
           { label: 'Class Schedule', id: 'settings-wizard' },
           { label: 'Calendar', id: 'settings-calendar' },
+          { label: 'Notifications', id: 'settings-notifications' },
           { label: 'Account', id: 'settings-account' },
           { label: 'API & MCP', id: 'settings-api' },
           { label: 'Backup', id: 'settings-backup' },
@@ -1363,6 +1365,9 @@ function SettingsInner() {
             </Button>
           </AccordionDetails>
         </Accordion>
+
+        {/* ===== NOTIFICATIONS ===== */}
+        <NotificationsSection />
 
         {/* ===== ACCOUNT ===== */}
         <Accordion id="settings-account" expanded={!!expandedSections['settings-account']} onChange={() => toggleSection('settings-account')} disableGutters sx={{ '&:before': { display: 'none' } }}>

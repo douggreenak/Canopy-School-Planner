@@ -1,6 +1,7 @@
 // ============================================================
 // MySQL Database Layer (mysql2)
 // ============================================================
+import webpush from 'web-push';
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader, type ExecuteValues, type QueryValues } from 'mysql2/promise';
 import crypto from 'crypto';
 import type {
@@ -601,6 +602,25 @@ async function createSchema(): Promise<void> {
   await addColumnIfMissing('sessions', 'created_ms', 'BIGINT'); // epoch ms
   await addColumnIfMissing('sessions', 'last_seen_ms', 'BIGINT');
 
+  // Browser push: one row per device, tied to the sign-in that turned it on.
+  await rawExecute(`
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(191) NOT NULL,
+      session_id VARCHAR(191) NOT NULL,
+      endpoint MEDIUMTEXT NOT NULL,
+      p256dh MEDIUMTEXT NOT NULL,
+      auth MEDIUMTEXT NOT NULL
+    )
+  `);
+  // Keys the server makes for itself.
+  await rawExecute(`
+    CREATE TABLE IF NOT EXISTS app_secrets (
+      name VARCHAR(64) PRIMARY KEY,
+      value TEXT NOT NULL
+    )
+  `);
+
   // When each row last changed, kept by the database itself so no write path
   // can forget it. Lists are only re-read when this (or the row count) moves.
   // (One query to see what's there: this runs on every cold start.)
@@ -975,6 +995,7 @@ export async function deleteUserAndAllData(userId: string): Promise<void> {
       'tasks',
       'classes',
       'sessions',
+      'push_subscriptions',
       'api_tokens',
       'school_accounts',
       'grade_history',
@@ -1092,6 +1113,53 @@ export async function deleteOtherSessions(userId: string, keepToken?: string): P
     `DELETE FROM sessions WHERE user_id = ? AND id <> ?`,
     [userId, hashSessionToken(keepToken)],
   );
+}
+
+// ---- Push notifications ----
+
+export interface PushTarget { endpoint: string; p256dh: string; auth: string }
+
+export async function savePushSubscription(userId: string, sessionToken: string, sub: PushTarget): Promise<void> {
+  await ensureReady();
+  const s = sealer('push_subscriptions', userId);
+  // Keyed by endpoint: a browser has one, whoever is signed in to it now.
+  await execute(
+    `REPLACE INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?, ?, ?)`,
+    [hashSessionToken(sub.endpoint), userId, hashSessionToken(sessionToken), s('endpoint', sub.endpoint), s('p256dh', sub.p256dh), s('auth', sub.auth)],
+  );
+}
+
+export async function deletePushSubscription(userId: string, endpoint: string): Promise<void> {
+  await execute(`DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?`, [hashSessionToken(endpoint), userId]);
+}
+
+/** Devices to notify — only those whose sign-in is still valid. */
+export async function getPushSubscriptions(userId: string): Promise<PushTarget[]> {
+  const rows = await query<RowDataPacket>(
+    `SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
+       JOIN sessions s ON s.id = p.session_id AND s.expires_at >= NOW()
+      WHERE p.user_id = ?`,
+    [userId],
+  );
+  return rows.map((r) => openRow('push_subscriptions', r as Record<string, unknown>, userId) as unknown as PushTarget);
+}
+
+export async function getUsersWithPush(): Promise<string[]> {
+  const rows = await query<RowDataPacket>(`SELECT DISTINCT user_id FROM push_subscriptions`);
+  return rows.map((r) => r.user_id as string);
+}
+
+/** The server's own push keys, made on first use. */
+export async function getVapidKeys(): Promise<{ publicKey: string; privateKey: string }> {
+  const read = async () => (await query<RowDataPacket>(`SELECT value FROM app_secrets WHERE name = 'vapid'`))[0]?.value as string | undefined;
+  let stored = await read();
+  if (!stored) {
+    const made = webpush.generateVAPIDKeys();
+    // If another instance got there first, its keys win.
+    await execute(`INSERT IGNORE INTO app_secrets (name, value) VALUES ('vapid', ?)`, [encryptCredential(JSON.stringify(made))]);
+    stored = (await read())!;
+  }
+  return JSON.parse(decryptCredential(stored));
 }
 
 // ---- API tokens ----

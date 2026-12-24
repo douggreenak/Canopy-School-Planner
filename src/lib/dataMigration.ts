@@ -34,6 +34,7 @@ export const ENCRYPTED_COLUMNS: Record<string, TableSpec> = {
   powerschool_sync_status: { key: ['user_id'], columns: ['log', 'result', 'error'] },
   api_tokens: { key: ['id'], columns: ['name'] },
   sessions: { key: ['id'], columns: ['device'] },
+  push_subscriptions: { key: ['id'], columns: ['endpoint', 'p256dh', 'auth'] },
 };
 
 const KEY_CHECK = 'key_check';

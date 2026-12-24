@@ -17,7 +17,7 @@
     "check": "npm run lint:ci && npm run typecheck && npm run test:unit && npm run test:e2e",
     "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
     "lint:ci": "eslint .",
-    "docs": "vite-node -c vitest.config.ts scripts/gen-docs.ts",
+    "docs": "tsx scripts/gen-docs.ts",
     "ship": "git push origin HEAD:staging"
   },
   "dependencies": {
@@ -39,7 +39,8 @@
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "timezones-ical-library": "^2.3.1",
-    "uuid": "^13.0.0"
+    "uuid": "^13.0.0",
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -47,6 +48,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/uuid": "^10.0.0",
+    "@types/web-push": "^3.6.4",
     "eslint": "^9",
     "eslint-config-next": "16.5.3",
     "tailwindcss": "^4",
