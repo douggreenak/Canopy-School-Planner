@@ -70,3 +70,30 @@ describe('target grades', () => {
     expect(await target()).toBeUndefined();
   });
 });
+
+describe('staying signed in', () => {
+  const YEAR = 365 * 24 * 60 * 60 * 1000;
+
+  it('restarts the year each time a session is used, and renews the cookie', async () => {
+    const s = await register();
+    const hash = createHash('sha256').update(s.token).digest('hex');
+    const conn = await testDb();
+    const expiry = async () => {
+      const [rows] = await conn.query('SELECT expires_at FROM sessions WHERE id = ?', [hash]);
+      return new Date((rows as { expires_at: string }[])[0].expires_at).getTime();
+    };
+    try {
+      // An older, shorter session that was last used a while ago.
+      await conn.query('UPDATE sessions SET expires_at = DATE_ADD(NOW(), INTERVAL 2 DAY), last_seen_ms = 0 WHERE id = ?', [hash]);
+      const res = await fetch(`${BASE}/api/auth`, { headers: { cookie: `sp-session=${s.token}` } });
+      expect(res.headers.get('set-cookie')).toContain(`Max-Age=${YEAR / 1000}`);
+      expect(await expiry()).toBeGreaterThan(Date.now() + YEAR - 2 * 24 * 60 * 60 * 1000);
+
+      // One that has already ended stays ended.
+      await conn.query('UPDATE sessions SET expires_at = DATE_SUB(NOW(), INTERVAL 3 DAY), last_seen_ms = 0 WHERE id = ?', [hash]);
+      expect(await status(s.token)).toBe(401);
+    } finally {
+      await conn.end();
+    }
+  });
+});

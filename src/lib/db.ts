@@ -2,6 +2,7 @@
 // MySQL Database Layer (mysql2)
 // ============================================================
 import webpush from 'web-push';
+import { SESSION_DURATION_MS, sessionExpiry } from '@/lib/sessionLength';
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader, type ExecuteValues, type QueryValues } from 'mysql2/promise';
 import crypto from 'crypto';
 import type {
@@ -1043,7 +1044,7 @@ export async function createDbSession(id: string, userId: string, expiresAt: Dat
   const now = Date.now();
   await execute(
     `INSERT INTO sessions (id, user_id, expires_at, device, created_ms, last_seen_ms) VALUES (?, ?, ?, ?, ?, ?)`,
-    [hashSessionToken(id), userId, expiresAt.toISOString().slice(0, 19).replace('T', ' '), sealer('sessions', userId)('device', device), now, now],
+    [hashSessionToken(id), userId, sessionExpiry(expiresAt), sealer('sessions', userId)('device', device), now, now],
   );
 }
 
@@ -1056,10 +1057,18 @@ export async function getDbSession(id: string): Promise<{ userId: string; expire
   if (rows.length === 0) return null;
   const row = rows[0];
   const now = Date.now();
-  if (now - Number(row.last_seen_ms ?? 0) > SESSION_SEEN_INTERVAL_MS) {
-    await execute(`UPDATE sessions SET last_seen_ms = ? WHERE id = ?`, [now, hashed]).catch(() => {});
+  let expiresAt = new Date(row.expires_at as string);
+  // Using a session pushes its end back out (but never revives an ended one).
+  if (expiresAt.getTime() >= now && now - Number(row.last_seen_ms ?? 0) > SESSION_SEEN_INTERVAL_MS) {
+    const renewed = new Date(now + SESSION_DURATION_MS);
+    try {
+      await execute(`UPDATE sessions SET last_seen_ms = ?, expires_at = ? WHERE id = ?`, [now, sessionExpiry(renewed), hashed]);
+      expiresAt = renewed;
+    } catch {
+      // Not worth failing the request over; the next one tries again.
+    }
   }
-  return { userId: row.user_id as string, expiresAt: new Date(row.expires_at as string) };
+  return { userId: row.user_id as string, expiresAt };
 }
 
 export async function deleteDbSession(id: string): Promise<void> {

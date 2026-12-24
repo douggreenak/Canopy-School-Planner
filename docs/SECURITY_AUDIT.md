@@ -263,3 +263,7 @@ grades are plaintext in MySQL (use provider encryption at rest); no audit log.
   browser's local storage until sign-out. On a shared computer, sign out.
 - **Dependencies:** `npm audit` reports no known vulnerabilities after moving
   to puppeteer-core 25.19, Chromium 158 and vitest 4.
+- **Session length (owner's choice):** sessions now last a year from their last
+  use, replacing the fixed 30 days described above, so active users are never
+  signed out. A forgotten sign-in on a shared computer therefore stays valid;
+  revoke it under Settings → Account, or change the password.

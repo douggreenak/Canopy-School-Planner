@@ -218,7 +218,7 @@ Everything is off until you opt in. In **Settings → Notifications**, turn noti
 - **New or changed grades** and **newly missing assignments** are sent when a sync finds them. Scheduled syncs run early in the morning, so these can arrive then.
 - **Due tomorrow** is sent once a day at about 01:00 UTC (4 PM Alaska standard time, 5 PM daylight time), listing exams and your own unfinished homework and tasks.
 - Messages name classes and assignments but never show scores.
-- A device stays subscribed only as long as its sign-in: signing out, revoking it, changing your password or the 30-day session expiry stops notifications. Signing in again on the same browser turns them back on.
+- A device stays subscribed only as long as its sign-in: signing out, revoking it, changing your password or a year without opening Canopy stops notifications. Signing in again on the same browser turns them back on.
 
 The server creates its own VAPID keys on first use and keeps the private one in the database, encrypted with `CREDENTIAL_KEY`; there is nothing to configure.
 
@@ -256,7 +256,7 @@ To change the admin password, update the env var in Vercel and redeploy — the 
 Canopy stores student data (classes, grades, assignments, schedules, PowerSchool logins), so it is handled conservatively:
 
 - **Credentials** — PowerSchool usernames and passwords are encrypted at rest with AES-256-GCM (`CREDENTIAL_KEY`) and never returned to the browser or apps; app passwords are scrypt-hashed.
-- **Sessions** — tokens are stored hashed; cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` in production. All `/api/*` responses send `Cache-Control: no-store`.
+- **Sessions** — a sign-in lasts until you end it: it expires only after a year unused. Tokens are stored hashed; cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` in production. All `/api/*` responses send `Cache-Control: no-store`.
 - **Network** — PowerSchool URLs must be public `https://` hosts (SSRF guard); set `DATABASE_SSL=true` for verified TLS to MySQL.
 - **On the device** — the offline view keeps the next two weeks' classes and your open to-dos in the browser until you sign out. Notifications can appear on a locked screen, so they never include scores.
 - **Logs** — sync debug output is scrubbed of credentials and raw page rows before it is stored or served.

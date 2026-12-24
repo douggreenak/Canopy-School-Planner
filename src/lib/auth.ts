@@ -2,6 +2,7 @@ import { scrypt, randomBytes, timingSafeEqual, type ScryptOptions } from 'crypto
 import { cookies } from 'next/headers';
 import { createDbSession, getDbSession, deleteDbSession, getUserById } from './db';
 import { deviceLabel } from './deviceLabel';
+import { SESSION_DURATION_MS } from './sessionLength';
 
 // util.promisify(scrypt) resolves to the no-options overload, so this wraps
 // the options-taking overload directly instead.
@@ -14,7 +15,6 @@ function scryptAsync(password: string, salt: string, keylen: number, options: Sc
 }
 
 export const SESSION_COOKIE = 'sp-session';
-const SESSION_DURATION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -49,10 +49,19 @@ export async function createSession(userId: string, request?: Request): Promise<
   const token = randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + SESSION_DURATION_MS);
   await createDbSession(token, userId, expiresAt, deviceLabel(request?.headers.get('user-agent')));
+  return { cookie: sessionCookie(token) };
+}
+
+function sessionCookie(token: string): string {
   const maxAge = Math.floor(SESSION_DURATION_MS / 1000);
   const secure = isProduction ? '; Secure' : '';
-  const cookie = `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${maxAge}${secure}`;
-  return { cookie };
+  return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${maxAge}${secure}`;
+}
+
+/** The cookie to send again so the browser's copy lasts as long as the session, or null if none was sent. */
+export function renewedSessionCookie(request: Request): string | null {
+  const match = (request.headers.get('cookie') ?? '').match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]*)`));
+  return match?.[1] ? sessionCookie(match[1]) : null;
 }
 
 /** The raw session token on a request (cookie or bearer), or null. */

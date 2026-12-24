@@ -22,6 +22,7 @@ import {
   deleteSession,
   getSessionToken,
   clearSessionCookie,
+  renewedSessionCookie,
 } from '@/lib/auth';
 
 const MAX_USERNAME_LEN = 128;
@@ -106,12 +107,14 @@ export async function GET(request: Request) {
     const userId = await getSessionUserId(request);
     if (!userId) return Response.json({ user: null });
     const user = await getUserById(userId);
-    return Response.json({ user });
+    // Every page load passes through here, which keeps the cookie from running out.
+    const cookie = user && renewedSessionCookie(request);
+    return Response.json({ user }, cookie ? { headers: { 'Set-Cookie': cookie } } : undefined);
   } catch (e) {
-    // Database unreachable → say so (503) so the UI can show the outage page
-    // instead of dumping the user on the login form.
-    if (isDbUnavailable(e)) return Response.json({ error: 'outage' }, { status: 503, headers: { 'Retry-After': '15' } });
-    return Response.json({ user: null });
+    // Any failure to check says so (503), so the UI shows the outage page and
+    // retries. Answering "no user" would look like being signed out.
+    if (!isDbUnavailable(e)) console.error('[auth] session check failed');
+    return Response.json({ error: 'outage' }, { status: 503, headers: { 'Retry-After': '15' } });
   }
 }
 
