@@ -241,3 +241,25 @@ your infrastructure): calendar-feed URL carries `userId` + token in the query
 string; sessions last 30 days with no idle expiry; rate limits are in-memory;
 grades are plaintext in MySQL (use provider encryption at rest); no audit log.
 
+
+---
+
+# Addendum — pass 4 (December 2026)
+
+- **Stored session hashes worked as logins.** Session lookup fell back to
+  matching the cookie against the raw stored value (kept for sessions created
+  before hashing), so a hash copied from a database dump was accepted. The
+  fallback is removed; every unhashed session had expired. This supersedes the
+  pass-2 note that existing sessions migrate transparently.
+- **Signed-in devices** can be listed and revoked (Settings → Account). Only a
+  short label such as "Safari on iPhone" is stored, encrypted like other data.
+- **Push notifications** (new data: `push_subscriptions`, `app_secrets`).
+  Subscriptions are encrypted with the other student data and only used while
+  the sign-in that created them is valid. The server posts only to known push
+  services (`src/lib/pushEndpoint.ts`, SSRF guard). The VAPID private key is
+  encrypted with `CREDENTIAL_KEY`. Messages carry class and assignment names,
+  never scores.
+- **Offline view** keeps schedule and to-do names, unencrypted, in the
+  browser's local storage until sign-out. On a shared computer, sign out.
+- **Dependencies:** `npm audit` reports no known vulnerabilities after moving
+  to puppeteer-core 25.19, Chromium 158 and vitest 4.

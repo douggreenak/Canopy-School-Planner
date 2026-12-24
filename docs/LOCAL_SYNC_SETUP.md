@@ -40,6 +40,19 @@ The setup wizard walks you through everything step-by-step in your terminal:
 
 ---
 
+## ⬆️ Updating an existing server
+
+Current releases need **Node.js 22.17 or newer** (`node -v`). If the server has an older one, install Node 22 first, then:
+
+```bash
+cd /srv/school-planner && git pull && npm install
+sudo systemctl start school-planner-sync.service   # or: npx tsx scripts/run-sync.ts
+```
+
+The server sends grade and missing-work notifications for the syncs it runs, so it needs the same `CREDENTIAL_KEY` (and `DATA_ENCRYPTION_KEY`, if used) as the web app.
+
+---
+
 ## 🔒 Security Architecture
 
 - **No Inbound Ports**: The sync script only initiates **outbound** HTTPS connections to PowerSchool and your MySQL database. No web server or public listening ports are opened.

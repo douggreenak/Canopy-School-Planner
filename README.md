@@ -75,6 +75,8 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **Classes** — manage classes with colors, meeting days, period times, and teacher/room info; drag to reorder, click a card for a quick view of when it next meets and its open/done items, edit from there
 - **Schedule** — full calendar that treats school as in session every day, with breaks (summer, winter, etc.) marked as exceptions, plus bell-schedule support and early-dismissal overrides; the calendar/ICS feed always reflects the latest schedule and disruptions, regenerated fresh on every request
 - **Offline view** — once you have opened Canopy, it still shows today's classes and your open to-dos without a connection (the copy stays on the device until you sign out)
+- **Notifications** — opt-in browser push, per device: new or changed grades and newly missing work after a sync, and a late-afternoon reminder of what is due tomorrow (see [Notifications](#notifications))
+- **Calendar feed** — subscribe from Apple or Google Calendar (Settings → Calendar)
 - **Disruptions** — early out, late start, no school, assembly, 1-6, different-day swap, and **Custom**: a drag-and-drop day builder (start from a normal weekday, 1-6 or early out; drag blocks to move, drag edges to resize, cancel what doesn't meet). In Lathrop Mode an early out is always the official 1-6 Early Out Bell Schedule — no time to pick. One-click **break presets** (summer, Thanksgiving, winter, spring) pre-fill the dates
 - **Exams** — upcoming exam list with countdown and grade-impact preview
 - **Tasks** — unified to-do combining PowerSchool homework + custom tasks; filterable, quick-add, bulk clear; “due next class” skips no-school days, breaks and cancelled periods
@@ -84,6 +86,7 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 - **PowerSchool sync** — headless Chromium scrapes your portal and imports classes, assignments, and grades automatically
 - **Category-weight transparency** — shows per-category grade (Tests, Homework, etc.) with most-impactful-assignment callout
 - **Grade velocity alerts** — chips on grade cards show week-over-week change (↑2.1% / ↓0.8%)
+- **Target grades** — set a goal per class; a warning shows while the grade is below it
 - **Missing-work triage** — cross-class panel ranked by grade impact ("Lab Report 3 — could cost up to 5.2%")
 - **What-if calculator** — pick a category and hypothetical score; see projected grade live
 - **Final Exam Calculator** — enter final exam weight; instantly see what score you need for A, B, C, D, with a letter-grade bar and (when you have at least 4 graded quizzes/tests) a bell curve of how likely each letter is. Probabilities are based only on your quiz and test scores; with too little data none is shown
@@ -115,9 +118,11 @@ Shown when the database can't be reached. It re-checks every 15 seconds and retu
 | Framework | Next.js 16 (App Router) |
 | UI | Material UI (MUI) v9 + Emotion |
 | Language | TypeScript / React 19 |
+| Runtime | Node.js 22.17 or newer |
 | Database | MySQL 8.0+ (or MariaDB) |
 | Date handling | dayjs |
-| Scraping | Puppeteer Core + @sparticuz/chromium-min |
+| Scraping | Puppeteer Core + @sparticuz/chromium |
+| Push notifications | web-push (VAPID) |
 | Deployment | Vercel |
 
 ---
@@ -140,9 +145,6 @@ Create `.env.local`:
 # MySQL Database
 DATABASE_URL=mysql://...
 
-# Required on Vercel for headless Chromium
-CHROMIUM_EXECUTABLE_PATH=/path/to/chromium
-
 # Admin account (change before deploying)
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=changeme
@@ -154,14 +156,18 @@ ADMIN_PASSWORD=changeme
 # docs/SECURITY_AUDIT.md for the full writeup.
 CREDENTIAL_KEY=some-long-random-secret
 
-# Required for scheduled sync: authenticates Vercel Cron's call to
-# /api/powerschool/cron. If unset, the endpoint rejects every request (it
-# fails closed), so no scheduled syncs will run.
+# Required for scheduled sync and due-date reminders: authenticates Vercel
+# Cron's calls to /api/powerschool/cron and /api/notifications/cron. If unset,
+# both reject every request (they fail closed).
 CRON_SECRET=some-other-long-random-secret
 
 # Recommended for any hosted database: require TLS with certificate
 # verification on the MySQL connection.
 DATABASE_SSL=true
+
+# Optional: a contact URL or mailto: sent to browser push services.
+# Defaults to this project's GitHub page.
+PUSH_SUBJECT=https://your-site.example
 ```
 
 The database schema is created automatically on first run — no migrations to run manually.
@@ -199,9 +205,22 @@ Scheduled Sync is **opt-out**: it turns on automatically the first time you save
 
 For the current Alaska-based deployment, 12:00 UTC is about **4:00 AM Alaska time during daylight time** and **3:00 AM during standard time**. On Vercel Hobby, delivery can occur at any point in the configured UTC hour, so the local run may be up to 59 minutes later.
 
-After deploying, the Production Cron Jobs page should show three `/api/powerschool/cron` jobs, with schedules `0 12 * * *`, `0 13 * * *` and `0 14 * * *`. Invocation success alone does not guarantee a sync started; check the function log for the auto-sync selection counts and the app's Sync Log for the outcome.
+After deploying, the Production Cron Jobs page should show three `/api/powerschool/cron` jobs, with schedules `0 12 * * *`, `0 13 * * *` and `0 14 * * *`, and one `/api/notifications/cron` job at `0 1 * * *`. Invocation success alone does not guarantee a sync started; check the function log for the auto-sync selection counts and the app's Sync Log for the outcome.
 
 On Vercel, PowerSchool routes use a 280-second maximum duration (set in `vercel.json`). Function memory can't be set there when Fluid compute is on — set it under Project → Functions in the Vercel dashboard (1 GB recommended for the Chromium scrape). The cron only registers on **Production** deployments; check Project → Settings → Cron Jobs after deploying, and make sure `CRON_SECRET` is set.
+
+---
+
+## Notifications
+
+Turn them on in **Settings → Notifications**, separately on each device. On an iPhone or iPad, add Canopy to the Home Screen first and open it from there (iOS only allows web push for installed apps).
+
+- **New or changed grades** and **newly missing assignments** are sent when a sync finds them. Scheduled syncs run early in the morning, so these can arrive then.
+- **Due tomorrow** is sent once a day at about 01:00 UTC (4 PM Alaska standard time, 5 PM daylight time), listing exams and your own unfinished homework and tasks.
+- Messages name classes and assignments but never show scores.
+- A device stays subscribed only as long as its sign-in: signing out, revoking it, changing your password or the 30-day session expiry stops notifications. Signing in again on the same browser turns them back on.
+
+The server creates its own VAPID keys on first use and keeps the private one in the database, encrypted with `CREDENTIAL_KEY`; there is nothing to configure.
 
 ---
 
@@ -227,8 +246,8 @@ To change the admin password, update the env var in Vercel and redeploy — the 
 3. Add environment variables:
    - `DATABASE_URL`
    - `ADMIN_USERNAME` + `ADMIN_PASSWORD`
-   - `CHROMIUM_EXECUTABLE_PATH` (if using Puppeteer on Vercel — see [@sparticuz/chromium](https://github.com/Sparticuz/chromium))
-4. Deploy
+   - `CREDENTIAL_KEY`, `CRON_SECRET`, `DATABASE_SSL=true` (see [Environment variables](#2-environment-variables))
+4. Deploy — Chromium ships with the build; nothing else to install
 
 ---
 
@@ -239,9 +258,10 @@ Canopy stores student data (classes, grades, assignments, schedules, PowerSchool
 - **Credentials** — PowerSchool usernames and passwords are encrypted at rest with AES-256-GCM (`CREDENTIAL_KEY`) and never returned to the browser or apps; app passwords are scrypt-hashed.
 - **Sessions** — tokens are stored hashed; cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` in production. All `/api/*` responses send `Cache-Control: no-store`.
 - **Network** — PowerSchool URLs must be public `https://` hosts (SSRF guard); set `DATABASE_SSL=true` for verified TLS to MySQL.
+- **On the device** — the offline view keeps the next two weeks' classes and your open to-dos in the browser until you sign out. Notifications can appear on a locked screen, so they never include scores.
 - **Logs** — sync debug output is scrubbed of credentials and raw page rows before it is stored or served.
 - **Local files** — `config.json` and `.env.local` hold secrets for local/self-hosted sync and are gitignored. Keep them private to your user: `chmod 600 config.json .env.local`.
-- **Deleting an account** removes every per-user row (settings, classes, homework, exams, tasks, grade history, sync log, sessions, school accounts).
+- **Deleting an account** removes every per-user row (settings, classes, homework, exams, tasks, grade history, sync log, sessions, notification subscriptions, school accounts).
 - **Apple apps** — the watch session token lives in the Keychain (this-device-only), the watch's cached grades are a protected file excluded from backups, and the apps only send the session over HTTPS.
 - **Database at rest** — with `DATA_ENCRYPTION_KEY` set, student data is encrypted by the app (AES-256-GCM) before it is stored. See [Encrypting student data](#encrypting-student-data).
 
@@ -251,7 +271,7 @@ See [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) for the full audit and re
 
 ## Encrypting student data
 
-Off until you set a key. With it on, names, usernames, classes, grades, assignments, exams, tasks, notes, dates, settings, sync logs and saved school logins are stored as ciphertext. IDs, record timestamps, on/off flags, status and type labels, priorities, colours and sort order stay readable. The server decrypts data to use it, so this protects a stolen database or backup, not a compromised server.
+Off until you set a key. With it on, names, usernames, classes, grades, assignments, exams, tasks, notes, dates, settings, sync logs, target grades, device names, notification subscriptions and saved school logins are stored as ciphertext. IDs, record timestamps, on/off flags, status and type labels, priorities, colours and sort order stay readable. The server decrypts data to use it, so this protects a stolen database or backup, not a compromised server.
 
 **Turning it on**
 
@@ -274,7 +294,7 @@ Tests never touch production. Everything runs against a **throwaway local databa
 | Command | What it does |
 |---|---|
 | `npm run test:unit` | Fast unit tests (schedule logic, grades, disruptions, break presets, …) |
-| `npm run test:e2e` | Builds the app, starts it against a throwaway MariaDB (`scripts/test-db.sh`), then runs API, database (school-year rollover, privacy, account deletion) and **real-browser** tests (drag-and-drop editor, week-view scrolling, break presets, next-class dates, transcript) with Chrome |
+| `npm run test:e2e` | Builds the app, starts it against a throwaway MariaDB (`scripts/test-db.sh`), then runs API, database (school-year rollover, privacy, account deletion) and **real-browser** tests (drag-and-drop editor, week-view scrolling, break presets, next-class dates, transcript, offline view) with Chrome, plus the PowerSchool scraper against a fake portal |
 | `npm run check` | Lint + types + unit + e2e — everything CI runs |
 | `npm run ship` | `git push origin HEAD:staging` — see below |
 
@@ -295,4 +315,4 @@ npm run ship        # = git push origin HEAD:staging
 - [`docs/API.md`](docs/API.md) — REST API reference (`/api/v1`): every endpoint, parameters, examples, errors and the security model. In the app, Settings → API & MCP access → **Copy documentation** copies the same text.
 - [`docs/MCP.md`](docs/MCP.md) — MCP server guide (`/api/mcp`): how to connect Claude Code / Claude Desktop, and every tool with parameters and examples. Both docs are generated by `npm run docs` from `src/lib/apiDocs.ts` (a test fails if they go stale).
 - [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) — a historical backend security audit covering API authn/authz, credential encryption, and the cron endpoint; verify findings against current source before acting.
-- [`docs/PERFORMANCE_AUDIT.md`](docs/PERFORMANCE_AUDIT.md) — a Lighthouse-backed performance pass across the main pages, plus a flagged follow-up around unbounded homework/classes fetches at real data scale.
+- [`docs/PERFORMANCE_AUDIT.md`](docs/PERFORMANCE_AUDIT.md) — a Lighthouse-backed performance pass across the main pages, plus how repeated downloads of unchanged lists are avoided.
