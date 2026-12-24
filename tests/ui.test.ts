@@ -296,7 +296,7 @@ describe('target grade and signed-in devices', () => {
     await waitForText(page, 'Your grade is 6.0% below your 90% target.');
     await api.post('/api/homework', { id: `hw-${Date.now()}`, classId: cls.id, title: 'Quiz', description: '', dueDate: '', completed: false, priority: 'medium', source: 'powerschool', score: '42/50', scorePercent: 84 });
     await page.reload({ waitUntil: 'networkidle2' });
-    await waitForText(page, 'it would take');
+    await waitForText(page, 'next 50-point assignment needs at least 96% to reach your target.');
     await page.close();
   });
 
