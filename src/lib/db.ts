@@ -614,6 +614,15 @@ async function createSchema(): Promise<void> {
       auth MEDIUMTEXT NOT NULL
     )
   `);
+  // Alerts held until morning: one waiting row per user and kind.
+  await rawExecute(`
+    CREATE TABLE IF NOT EXISTS push_queue (
+      user_id VARCHAR(191) NOT NULL,
+      tag VARCHAR(20) NOT NULL,
+      names MEDIUMTEXT NOT NULL,
+      PRIMARY KEY (user_id, tag)
+    )
+  `);
   // Keys the server makes for itself.
   await rawExecute(`
     CREATE TABLE IF NOT EXISTS app_secrets (
@@ -997,6 +1006,7 @@ export async function deleteUserAndAllData(userId: string): Promise<void> {
       'classes',
       'sessions',
       'push_subscriptions',
+      'push_queue',
       'api_tokens',
       'school_accounts',
       'grade_history',
@@ -1156,6 +1166,23 @@ export async function getPushSubscriptions(userId: string): Promise<PushTarget[]
 export async function getUsersWithPush(): Promise<string[]> {
   const rows = await query<RowDataPacket>(`SELECT DISTINCT user_id FROM push_subscriptions`);
   return rows.map((r) => r.user_id as string);
+}
+
+export async function getQueuedPush(userId: string): Promise<{ tag: 'grades' | 'missing'; names: string[] }[]> {
+  const rows = await query<RowDataPacket>(`SELECT tag, names FROM push_queue WHERE user_id = ?`, [userId]);
+  return rows.map((r) => ({
+    tag: r.tag as 'grades' | 'missing',
+    names: parseJson<string[]>(openRow('push_queue', r as Record<string, unknown>, userId).names) ?? [],
+  }));
+}
+
+export async function setQueuedPush(userId: string, tag: string, names: string[]): Promise<void> {
+  await ensureReady();
+  await execute(`REPLACE INTO push_queue (user_id, tag, names) VALUES (?, ?, ?)`, [userId, tag, sealer('push_queue', userId)('names', JSON.stringify(names))]);
+}
+
+export async function deleteQueuedPush(userId: string, tag: string): Promise<void> {
+  await execute(`DELETE FROM push_queue WHERE user_id = ? AND tag = ?`, [userId, tag]);
 }
 
 /** The server's own push keys, made on first use. */

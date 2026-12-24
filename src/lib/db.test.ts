@@ -61,6 +61,7 @@ describe('deleteUserAndAllData', () => {
       'DELETE FROM `classes` WHERE user_id = ?',
       'DELETE FROM `sessions` WHERE user_id = ?',
       'DELETE FROM `push_subscriptions` WHERE user_id = ?',
+      'DELETE FROM `push_queue` WHERE user_id = ?',
       'DELETE FROM `api_tokens` WHERE user_id = ?',
       'DELETE FROM `school_accounts` WHERE user_id = ?',
       'DELETE FROM `grade_history` WHERE user_id = ?',

@@ -206,7 +206,7 @@ Scheduled Sync is **opt-out**: it turns on automatically the first time you save
 
 For the current Alaska-based deployment, 12:00 UTC is about **4:00 AM Alaska time during daylight time** and **3:00 AM during standard time**. On Vercel Hobby, delivery can occur at any point in the configured UTC hour, so the local run may be up to 59 minutes later.
 
-After deploying, the Production Cron Jobs page should show three `/api/powerschool/cron` jobs, with schedules `0 12 * * *`, `0 13 * * *` and `0 14 * * *`, and one `/api/notifications/cron` job at `0 1 * * *`. Invocation success alone does not guarantee a sync started; check the function log for the auto-sync selection counts and the app's Sync Log for the outcome.
+After deploying, the Production Cron Jobs page should show three `/api/powerschool/cron` jobs, with schedules `0 12 * * *`, `0 13 * * *` and `0 14 * * *`, and 24 `/api/notifications/cron` jobs, one for each hour. Invocation success alone does not guarantee a sync started; check the function log for the auto-sync selection counts and the app's Sync Log for the outcome.
 
 On Vercel, PowerSchool routes use a 280-second maximum duration (set in `vercel.json`). Function memory can't be set there when Fluid compute is on — set it under Project → Functions in the Vercel dashboard (1 GB recommended for the Chromium scrape). The cron only registers on **Production** deployments; check Project → Settings → Cron Jobs after deploying, and make sure `CRON_SECRET` is set.
 
@@ -216,8 +216,9 @@ On Vercel, PowerSchool routes use a 280-second maximum duration (set in `vercel.
 
 Everything is off until you opt in. In **Settings → Notifications**, turn notifications on for each device, then switch on the kinds you want. On an iPhone or iPad, add Canopy to the Home Screen first and open it from there (iOS only allows web push for installed apps).
 
-- **New or changed grades** and **newly missing assignments** are sent when a sync finds them. Scheduled syncs run early in the morning, so these can arrive then.
-- **Due tomorrow** is sent once a day at about 01:00 UTC (4 PM Alaska standard time, 5 PM daylight time), listing exams and your own unfinished homework and tasks.
+- **New or changed grades** and **newly missing assignments** are sent when a sync finds them. Alerts found between 9 PM and 7 AM are held until 7 AM; you can change that hour or send them right away.
+- **Due tomorrow** is sent once a day at the hour you choose (4 PM by default), listing exams and your own unfinished homework and tasks. A morning hour lists what is due that day instead.
+- Hours follow your school's timezone and can be up to an hour late (Vercel runs free-plan crons any time within the hour).
 - Messages name classes and assignments but never show scores.
 - A device stays subscribed only as long as its sign-in: signing out, revoking it, changing your password or a year without opening Canopy stops notifications. Signing in again on the same browser turns them back on.
 

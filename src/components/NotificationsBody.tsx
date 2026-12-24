@@ -2,6 +2,10 @@
 import { useEffect, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
+import FormControl from '@mui/material/FormControl';
+import InputLabel from '@mui/material/InputLabel';
+import MenuItem from '@mui/material/MenuItem';
+import Select from '@mui/material/Select';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Stack from '@mui/material/Stack';
 import Switch from '@mui/material/Switch';
@@ -14,6 +18,10 @@ const KINDS = [
   ['notifyMissing', 'Assignments marked missing'],
   ['notifyDue', 'A reminder of what is due tomorrow'],
 ] as const;
+
+const clock = (hour: number) => `${((hour + 11) % 12) + 1}:00 ${hour < 12 ? 'AM' : 'PM'}`;
+const DUE_HOURS = [6, 7, 8, 12, 15, 16, 17, 18, 19, 20, 21];
+const MORNING_HOURS = [5, 6, 7, 8, 9, 12, 15];
 
 export default function NotificationsBody() {
   const { data: settings, refetch } = useSettings();
@@ -54,6 +62,12 @@ export default function NotificationsBody() {
     return sent > 0 ? 'Sent. It should appear in a moment.' : 'Could not send to this device. Turn notifications off and on again.';
   });
 
+  const saved = (key: string, fallback: string) => String((settings as Record<string, unknown> | null)?.[key] ?? fallback);
+  const save = (key: string, value: string) => run(async () => {
+    await apiPost<object>('/api/settings', { key, value });
+    await refetch();
+  });
+
   if (!supported) {
     return (
       <Alert severity="info">
@@ -67,7 +81,7 @@ export default function NotificationsBody() {
     <Stack spacing={1.5} sx={{ alignItems: 'flex-start' }}>
       <Typography variant="body2" color="text.secondary">
         Notifications are set up per device and never show your scores. Grade and missing-work alerts arrive after a
-        sync; scheduled syncs run early in the morning.
+        sync. Times are in your school's timezone and can be up to an hour late.
       </Typography>
       <Stack direction="row" spacing={1}>
         <Button variant={on ? 'outlined' : 'contained'} disabled={busy || on === null || !userId} onClick={toggle}>
@@ -88,14 +102,26 @@ export default function NotificationsBody() {
               <Switch
                 checked={String((settings as Record<string, unknown> | null)?.[key]) === 'true'}
                 disabled={!settings}
-                onChange={(e) => run(async () => {
-                  await apiPost<object>('/api/settings', { key, value: String(e.target.checked) });
-                  await refetch();
-                })}
+                onChange={(e) => save(key, String(e.target.checked))}
               />
             )}
           />
         ))}
+      </Stack>
+      <Stack direction="row" spacing={1.5} useFlexGap sx={{ flexWrap: 'wrap', width: '100%' }}>
+        <FormControl size="small" sx={{ minWidth: 220 }}>
+          <InputLabel id="due-hour">Send the due reminder at</InputLabel>
+          <Select labelId="due-hour" label="Send the due reminder at" value={saved('notifyDueHour', '16')} disabled={!settings} onChange={(e) => save('notifyDueHour', e.target.value)}>
+            {DUE_HOURS.map((h) => <MenuItem key={h} value={String(h)}>{clock(h)}{h < 12 ? ' (what is due that day)' : ''}</MenuItem>)}
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 220 }}>
+          <InputLabel id="grades-after">Grade alerts overnight</InputLabel>
+          <Select labelId="grades-after" label="Grade alerts overnight" value={saved('notifyGradesAfter', '7')} disabled={!settings} onChange={(e) => save('notifyGradesAfter', e.target.value)}>
+            <MenuItem value="any">Send right away</MenuItem>
+            {MORNING_HOURS.map((h) => <MenuItem key={h} value={String(h)}>Hold until {clock(h)}</MenuItem>)}
+          </Select>
+        </FormControl>
       </Stack>
     </Stack>
   );

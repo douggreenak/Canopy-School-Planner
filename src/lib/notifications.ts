@@ -5,11 +5,15 @@ import webpush from 'web-push';
 import {
   getClasses, getHomework, getTasks, getExams, getSettings, setSetting,
   getPushSubscriptions, deletePushSubscription, getVapidKeys,
+  getQueuedPush, setQueuedPush, deleteQueuedPush,
 } from '@/lib/db';
 import { isMissing } from '@/lib/grades';
 import type { SchoolClass, Homework } from '@/types';
 
 export interface Message { title: string; body: string; url: string; tag: string }
+
+/** Something a sync found, kept as names so that held alerts can be combined. */
+export interface Change { tag: 'grades' | 'missing'; names: string[] }
 
 // Every kind is opt-in: nothing is sent until the student switches it on.
 const wants = (settings: object, key: string) => String((settings as Record<string, unknown>)[key]) === 'true';
@@ -45,12 +49,18 @@ export async function sendToUser(userId: string, message: Message): Promise<numb
   return results.filter(Boolean).length;
 }
 
+export function changeMessage({ tag, names }: Change): Message {
+  const count = new Set(names).size;
+  const title = tag === 'grades' ? 'New grades' : count === 1 ? 'Marked missing' : `${count} assignments marked missing`;
+  return { title, body: list(names), url: '/grades', tag };
+}
+
 export interface Records { classes: SchoolClass[]; homework: Homework[] }
 
 const keyOf = (x: { id: string; sourceId?: string; schoolName?: string }) => `${x.schoolName ?? ''}|${x.sourceId || x.id}`;
 
 /** What a sync changed that is worth telling the student about. */
-export function changeMessages(before: Records, after: Records, settings: object): Message[] {
+export function findChanges(before: Records, after: Records, settings: object): Change[] {
   const synced = (r: Records) => r.homework.filter((h) => h.source === 'powerschool');
   // The very first sync brings in everything; none of it is news.
   if (!before.classes.some((c) => c.source === 'powerschool')) return [];
@@ -58,7 +68,7 @@ export function changeMessages(before: Records, after: Records, settings: object
   const oldClasses = new Map(before.classes.map((c) => [keyOf(c), c]));
   const oldWork = new Map(synced(before).map((h) => [keyOf(h), h]));
   const classNames = new Map(after.classes.map((c) => [c.id, c.name]));
-  const messages: Message[] = [];
+  const changes: Change[] = [];
 
   if (wants(settings, 'notifyGrades')) {
     const graded = after.classes
@@ -74,7 +84,7 @@ export function changeMessages(before: Records, after: Records, settings: object
         graded.push(classNames.get(h.classId) ?? h.title);
       }
     }
-    if (graded.length > 0) messages.push({ title: 'New grades', body: list(graded), url: '/grades', tag: 'grades' });
+    if (graded.length > 0) changes.push({ tag: 'grades', names: graded });
   }
 
   if (wants(settings, 'notifyMissing')) {
@@ -82,11 +92,63 @@ export function changeMessages(before: Records, after: Records, settings: object
       const old = oldWork.get(keyOf(h));
       return isMissing(h) && !(old && isMissing(old));
     });
-    if (missing.length > 0) {
-      messages.push({ title: missing.length === 1 ? 'Marked missing' : `${missing.length} assignments marked missing`, body: list(missing.map((h) => h.title)), url: '/grades', tag: 'missing' });
-    }
+    if (missing.length > 0) changes.push({ tag: 'missing', names: missing.map((h) => h.title) });
   }
-  return messages;
+  return changes;
+}
+
+const DEFAULT_ZONE = 'America/Anchorage';
+/** Grade alerts found from this hour in the evening are held for the morning. */
+export const QUIET_FROM_HOUR = 21;
+
+/** The hour (0–23) and date where the student is. */
+export function localTime(timeZone: string, now = new Date()): { hour: number; date: string } {
+  try {
+    return {
+      hour: Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(now)),
+      date: new Intl.DateTimeFormat('en-CA', { timeZone }).format(now),
+    };
+  } catch {
+    return localTime(DEFAULT_ZONE, now);
+  }
+}
+
+const zoneOf = (settings: object) => String((settings as Record<string, unknown>).timezone || DEFAULT_ZONE);
+
+function hourSetting(settings: object, key: string, fallback: number): number {
+  const n = Number((settings as Record<string, unknown>)[key] ?? fallback);
+  return Number.isInteger(n) && n >= 0 && n <= 23 ? n : fallback;
+}
+
+/** Whether grade alerts should wait for the morning right now. */
+export function isHeld(settings: object, now = new Date()): boolean {
+  if ((settings as Record<string, unknown>).notifyGradesAfter === 'any') return false;
+  const { hour } = localTime(zoneOf(settings), now);
+  return hour >= QUIET_FROM_HOUR || hour < hourSetting(settings, 'notifyGradesAfter', 7);
+}
+
+/** Sends a change now, or queues it (merged with any already waiting) for the morning. */
+async function deliver(userId: string, change: Change, settings: object, now = new Date()): Promise<void> {
+  if (!isHeld(settings, now)) {
+    await sendToUser(userId, changeMessage(change));
+    return;
+  }
+  const waiting = (await getQueuedPush(userId)).find((q) => q.tag === change.tag);
+  await setQueuedPush(userId, change.tag, [...new Set([...(waiting?.names ?? []), ...change.names])]);
+}
+
+/** Sends whatever was held, once it is late enough. */
+export async function sendHeld(userId: string, now = new Date()): Promise<number> {
+  const queued = await getQueuedPush(userId);
+  if (queued.length === 0) return 0;
+  const settings = await getSettings(userId);
+  if (isHeld(settings, now)) return 0;
+  for (const change of queued) {
+    // Removed first: better to lose one alert than repeat it every hour.
+    await deleteQueuedPush(userId, change.tag);
+    await sendToUser(userId, changeMessage(change));
+  }
+  return queued.length;
 }
 
 /**
@@ -100,7 +162,8 @@ export async function watchForChanges(userId: string): Promise<() => Promise<voi
     const before = await read();
     return async () => {
       try {
-        for (const message of changeMessages(before, await read(), await getSettings(userId))) await sendToUser(userId, message);
+        const settings = await getSettings(userId);
+        for (const change of findChanges(before, await read(), settings)) await deliver(userId, change, settings);
       } catch {
         console.warn('[push] could not report what the sync changed');
       }
@@ -110,24 +173,20 @@ export async function watchForChanges(userId: string): Promise<() => Promise<voi
   }
 }
 
-/** The calendar date tomorrow where the student is. */
-export function tomorrowIn(timeZone: string, now = new Date()): string {
-  const next = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone }).format(next);
-  } catch {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Anchorage' }).format(next);
-  }
-}
-
-/** One reminder a day listing what is due tomorrow. True if it was sent. */
+/**
+ * One reminder a day, at the hour the student chose: what is due tomorrow, or —
+ * for a morning reminder — what is due today. True if it was sent.
+ */
 export async function sendDueReminder(userId: string, now = new Date()): Promise<boolean> {
   if ((await getPushSubscriptions(userId)).length === 0) return false;
   const settings = await getSettings(userId) as Record<string, unknown>;
   if (!wants(settings, 'notifyDue')) return false;
-  const date = tomorrowIn(String(settings.timezone || 'America/Anchorage'), now);
-  if (settings.lastDueReminder === date) return false;
+  const chosen = hourSetting(settings, 'notifyDueHour', 16);
+  const { hour, date: today } = localTime(zoneOf(settings), now);
+  if (hour < chosen || settings.lastDueReminder === today) return false;
 
+  const morning = chosen < 12;
+  const date = morning ? today : localTime(zoneOf(settings), new Date(now.getTime() + 24 * 60 * 60 * 1000)).date;
   const [homework, tasks, exams] = await Promise.all([getHomework(userId), getTasks(userId), getExams(userId)]);
   // As on the dashboard, synced assignments aren't the student's own to-dos.
   const due = [
@@ -137,7 +196,8 @@ export async function sendDueReminder(userId: string, now = new Date()): Promise
   ].map((item) => item.title);
   if (due.length === 0) return false;
 
-  if ((await sendToUser(userId, { title: 'Due tomorrow', body: list(due), url: '/tasks', tag: 'due' })) === 0) return false;
-  await setSetting('lastDueReminder', date, userId);
+  const message = { title: morning ? 'Due today' : 'Due tomorrow', body: list(due), url: '/tasks', tag: 'due' };
+  if ((await sendToUser(userId, message)) === 0) return false;
+  await setSetting('lastDueReminder', today, userId);
   return true;
 }

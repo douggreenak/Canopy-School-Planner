@@ -3,13 +3,13 @@ import type { SchoolClass, Homework } from '@/types';
 
 const db = vi.hoisted(() => ({
   getClasses: vi.fn(), getHomework: vi.fn(), getTasks: vi.fn(), getExams: vi.fn(), getSettings: vi.fn(), setSetting: vi.fn(),
-  getPushSubscriptions: vi.fn(), deletePushSubscription: vi.fn(async () => {}), getVapidKeys: vi.fn(async () => ({ publicKey: 'p', privateKey: 's' })),
+  getPushSubscriptions: vi.fn(), getQueuedPush: vi.fn(), setQueuedPush: vi.fn(), deleteQueuedPush: vi.fn(), deletePushSubscription: vi.fn(async () => {}), getVapidKeys: vi.fn(async () => ({ publicKey: 'p', privateKey: 's' })),
 }));
 const send = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/db', () => db);
 vi.mock('web-push', () => ({ default: { sendNotification: send } }));
 
-const { changeMessages, sendDueReminder, sendToUser, tomorrowIn } = await import('./notifications');
+const { findChanges, changeMessage, sendDueReminder, sendHeld, sendToUser, localTime, isHeld } = await import('./notifications');
 const { isPushEndpoint } = await import('./pushEndpoint');
 
 const cls = (grade: number) => ({ id: 'c', sourceId: 'math', name: 'Math', source: 'powerschool', gradePercent: grade }) as SchoolClass;
@@ -26,45 +26,71 @@ beforeEach(() => {
   send.mockResolvedValue({});
 });
 
-describe('changeMessages', () => {
+describe('findChanges', () => {
   const before = { classes: [cls(90)], homework: [work('Quiz'), work('Lab', { scorePercent: 80 })] };
   const after = { classes: [cls(85)], homework: [work('Quiz', { flags: 'Missing' }), work('Lab', { scorePercent: 80 })] };
 
   it('reports new grades and newly missing work, without any scores', () => {
-    const messages = changeMessages(before, after, ALL);
+    const messages = findChanges(before, after, ALL).map(changeMessage);
     expect(messages.map((m) => [m.title, m.body])).toEqual([['New grades', 'Math'], ['Marked missing', 'Quiz']]);
     expect(JSON.stringify(messages)).not.toMatch(/\d\d%|85|90/);
   });
 
   it('sends only what was switched on, and nothing about no change or a first sync', () => {
-    expect(changeMessages(before, after, {})).toEqual([]);
-    expect(changeMessages(before, after, { notifyMissing: 'true' }).map((m) => m.tag)).toEqual(['missing']);
-    expect(changeMessages(before, after, { notifyGrades: 'false', notifyMissing: 'false' })).toEqual([]);
-    expect(changeMessages(after, after, ALL)).toEqual([]);
-    expect(changeMessages({ classes: [], homework: [] }, after, ALL)).toEqual([]);
+    expect(findChanges(before, after, {})).toEqual([]);
+    expect(findChanges(before, after, { notifyMissing: 'true' }).map((m) => m.tag)).toEqual(['missing']);
+    expect(findChanges(before, after, { notifyGrades: 'false', notifyMissing: 'false' })).toEqual([]);
+    expect(findChanges(after, after, ALL)).toEqual([]);
+    expect(findChanges({ classes: [], homework: [] }, after, ALL)).toEqual([]);
   });
 });
 
 describe('due reminders', () => {
   const evening = new Date('2026-09-11T01:00:00Z'); // 5 PM on the 10th in Alaska
 
-  it('works out tomorrow in the student’s timezone', () => {
-    expect(tomorrowIn('America/Anchorage', evening)).toBe('2026-09-11');
-    expect(tomorrowIn('not/a-zone', evening)).toBe('2026-09-11');
+  it('works out the time where the student is', () => {
+    expect(localTime('America/Anchorage', evening)).toEqual({ hour: 17, date: '2026-09-10' });
+    expect(localTime('not/a-zone', evening)).toEqual({ hour: 17, date: '2026-09-10' });
   });
 
-  it('sends once a day, only when something is due', async () => {
+  it('sends once a day, from the chosen hour, only when something is due', async () => {
     expect(await sendDueReminder('u', evening)).toBe(true);
     expect(JSON.parse(send.mock.calls[0][1])).toMatchObject({ title: 'Due tomorrow', body: 'Essay' });
-    expect(db.setSetting).toHaveBeenCalledWith('lastDueReminder', '2026-09-11', 'u');
+    expect(db.setSetting).toHaveBeenCalledWith('lastDueReminder', '2026-09-10', 'u');
 
-    db.getSettings.mockResolvedValue({ ...ALL, lastDueReminder: '2026-09-11' });
+    db.getSettings.mockResolvedValue({ ...ALL, lastDueReminder: '2026-09-10' });
     expect(await sendDueReminder('u', evening)).toBe(false);
+    db.getSettings.mockResolvedValue({ ...ALL, notifyDueHour: '19' });
+    expect(await sendDueReminder('u', evening)).toBe(false); // too early
     db.getSettings.mockResolvedValue({});
     expect(await sendDueReminder('u', evening)).toBe(false); // not switched on
-    db.getSettings.mockResolvedValue(ALL);
-    db.getTasks.mockResolvedValue([]);
-    expect(await sendDueReminder('u', evening)).toBe(false);
+  });
+
+  it('talks about today when the reminder is a morning one', async () => {
+    db.getSettings.mockResolvedValue({ ...ALL, notifyDueHour: '7' });
+    expect(await sendDueReminder('u', new Date('2026-09-11T15:30:00Z'))).toBe(true);
+    expect(JSON.parse(send.mock.calls[0][1])).toMatchObject({ title: 'Due today', body: 'Essay' });
+  });
+});
+
+describe('holding grade alerts overnight', () => {
+  const night = new Date('2026-09-10T12:00:00Z'); // 4 AM in Alaska
+  const morning = new Date('2026-09-10T15:30:00Z'); // 7:30 AM
+
+  it('holds until the chosen hour unless told to send right away', () => {
+    expect(isHeld({}, night)).toBe(true);
+    expect(isHeld({}, morning)).toBe(false);
+    expect(isHeld({ notifyGradesAfter: '9' }, morning)).toBe(true);
+    expect(isHeld({ notifyGradesAfter: 'any' }, night)).toBe(false);
+  });
+
+  it('sends what was held once it is morning', async () => {
+    db.getQueuedPush.mockResolvedValue([{ tag: 'grades', names: ['Math'] }]);
+    expect(await sendHeld('u', night)).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(await sendHeld('u', morning)).toBe(1);
+    expect(db.deleteQueuedPush).toHaveBeenCalledWith('u', 'grades');
+    expect(JSON.parse(send.mock.calls[0][1])).toMatchObject({ title: 'New grades', body: 'Math' });
   });
 });
 

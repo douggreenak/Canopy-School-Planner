@@ -7,7 +7,7 @@ const ALLOWED_KEYS = new Set([
   'schoolName', 'calendarToken',
   'lunchTimes', 'lathropMode', 'early_out_schedule',
   'themeMode', 'accentColor', 'lastSyncAt', 'timezone',
-  'powerschoolAutoSync', 'notifyGrades', 'notifyMissing', 'notifyDue',
+  'powerschoolAutoSync', 'notifyGrades', 'notifyMissing', 'notifyDue', 'notifyDueHour', 'notifyGradesAfter',
 ]);
 
 const MAX_VALUE_LEN = 10_000;
@@ -21,6 +21,10 @@ function validateSetting(key: string, value: string): string | null {
   if (typeof value === 'string' && value.length > MAX_VALUE_LEN) return `Value for "${key}" is too long.`;
   // Only keys whose accepted values are known and fixed are checked strictly;
   // the rest stay free-form so nothing the UI already sends gets rejected.
+  if (key === 'notifyDueHour' || key === 'notifyGradesAfter') {
+    const hour = /^([0-9]|1[0-9]|2[0-3])$/.test(value) || (key === 'notifyGradesAfter' && value === 'any');
+    return hour ? null : `Value for "${key}" must be an hour from 0 to 23.`;
+  }
   if ((key === 'lathropMode' || key.startsWith('notify')) && value !== 'true' && value !== 'false') return `Value for "${key}" must be true or false.`;
   if (key === 'themeMode' && !['light', 'dark', 'system'].includes(value)) return `Invalid theme mode.`;
   if (key === 'powerschoolAutoSync') {

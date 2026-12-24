@@ -1,10 +1,12 @@
 import { initializeDatabase, getUsersWithPush } from '@/lib/db';
 import { isCronRequest } from '@/lib/cronAuth';
-import { sendDueReminder } from '@/lib/notifications';
+import { sendDueReminder, sendHeld } from '@/lib/notifications';
 
 export const dynamic = 'force-dynamic';
 
-// "Due tomorrow" reminders. Vercel Cron calls this at 01:00 UTC, late afternoon in Alaska.
+// Due reminders at each student's chosen hour, and grade alerts held overnight.
+// Vercel's free plan runs a cron at most daily, so vercel.json has one entry
+// for every hour of the day.
 export async function GET(request: Request) {
   if (!isCronRequest(request)) return Response.json({ error: 'Unauthorized' }, { status: 401 });
   await initializeDatabase();
@@ -12,6 +14,7 @@ export async function GET(request: Request) {
   let sent = 0;
   for (const userId of users) {
     try {
+      sent += await sendHeld(userId);
       if (await sendDueReminder(userId)) sent++;
     } catch {
       console.warn('[push] a due reminder could not be sent');

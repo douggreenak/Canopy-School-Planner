@@ -49,6 +49,9 @@ describe('push notifications', () => {
     const api = client(await register());
     expect((await api.post('/api/settings', { key: 'notifyDue', value: 'false' })).status).toBe(200);
     expect((await api.post('/api/settings', { key: 'notifyDue', value: 'maybe' })).status).toBe(400);
+    expect((await api.post('/api/settings', { key: 'notifyDueHour', value: '18' })).status).toBe(200);
+    expect((await api.post('/api/settings', { key: 'notifyDueHour', value: '24' })).status).toBe(400);
+    expect((await api.post('/api/settings', { key: 'notifyGradesAfter', value: 'any' })).status).toBe(200);
     expect(await api.get('/api/settings')).toMatchObject({ notifyDue: 'false' });
   });
 });
